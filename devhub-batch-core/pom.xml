@@ -17,6 +17,8 @@
         <maven.compiler.release>21</maven.compiler.release>
         <junit.version>5.10.2</junit.version>
         <testcontainers.version>1.20.6</testcontainers.version>
+        <flowsql.version>1.0.0</flowsql.version>
+        <mapstruct.version>1.6.3</mapstruct.version>
     </properties>
 
     <dependencies>
@@ -34,10 +36,18 @@
             <version>9.2.1</version>
         </dependency>
 
+        <!-- FlowSQL: plain SQL + :named params over HikariCP (pool comes transitively). -->
         <dependency>
-            <groupId>com.zaxxer</groupId>
-            <artifactId>HikariCP</artifactId>
-            <version>5.1.0</version>
+            <groupId>vn.io.devhub</groupId>
+            <artifactId>flowsql</artifactId>
+            <version>${flowsql.version}</version>
+        </dependency>
+
+        <!-- Row (Map<String,Object>) -> model mapping for the FlowSQL repository. -->
+        <dependency>
+            <groupId>org.mapstruct</groupId>
+            <artifactId>mapstruct</artifactId>
+            <version>${mapstruct.version}</version>
         </dependency>
 
         <dependency>
@@ -91,6 +101,18 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.13.0</version>
+                <configuration>
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.mapstruct</groupId>
+                            <artifactId>mapstruct-processor</artifactId>
+                            <version>${mapstruct.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                    <compilerArgs>
+                        <arg>-Amapstruct.defaultComponentModel=default</arg>
+                    </compilerArgs>
+                </configuration>
             </plugin>
 
             <plugin>

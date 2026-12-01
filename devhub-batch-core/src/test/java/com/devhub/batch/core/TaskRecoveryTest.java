@@ -5,8 +5,8 @@ import com.devhub.batch.core.schedule.ScheduleValidator;
 import com.devhub.batch.core.support.H2Support;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import vn.io.devhub.flowsql.DataSet;
 
-import java.sql.Timestamp;
 import java.time.LocalDateTime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -42,8 +42,8 @@ class TaskRecoveryTest {
 
     private void claimAndBackdate(ScheduledTask task, long secondsBack) {
         assertTrue(h2.repo().claimTask(task.getId(), "w-old", LocalDateTime.now().plusSeconds(3600)));
-        h2.update("UPDATE SYS_SCHEDULED_TASKS SET CLAIMED_AT = ? WHERE ID = ?",
-                Timestamp.valueOf(LocalDateTime.now().minusSeconds(secondsBack)), task.getId());
+        h2.update("UPDATE SYS_SCHEDULED_TASKS SET CLAIMED_AT = :claimedAt WHERE ID = :id",
+                DataSet.params("claimedAt", LocalDateTime.now().minusSeconds(secondsBack), "id", task.getId()));
     }
 
     /**

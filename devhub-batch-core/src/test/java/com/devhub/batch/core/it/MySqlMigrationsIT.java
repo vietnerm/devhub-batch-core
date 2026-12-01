@@ -9,9 +9,8 @@ import com.devhub.batch.core.repository.JdbcTaskRepository;
 import com.devhub.batch.core.repository.TaskRepository;
 import com.devhub.batch.core.schedule.ScheduleValidator;
 import com.devhub.batch.core.support.NoopRunner;
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
+import vn.io.devhub.flowsql.DataSet;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -36,19 +35,19 @@ class MySqlMigrationsIT {
     @Container
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0");
 
-    private static HikariDataSource dataSource() {
-        HikariConfig hc = new HikariConfig();
-        hc.setJdbcUrl(MYSQL.getJdbcUrl());
-        hc.setUsername(MYSQL.getUsername());
-        hc.setPassword(MYSQL.getPassword());
-        hc.setMaximumPoolSize(4);
-        return new HikariDataSource(hc);
+    private static DataSet dataSet() {
+        return DataSet.mysql()
+                .jdbcUrl(MYSQL.getJdbcUrl())
+                .user(MYSQL.getUsername())
+                .pass(MYSQL.getPassword())
+                .maxPoolSize(4)
+                .poolName("it-mysql");
     }
 
     @Test
     void migrationsAreIdempotentAndSchedulerExecutesEndToEnd() {
-        try (HikariDataSource ds = dataSource()) {
-            DatabaseMigrator migrator = new DatabaseMigrator(ds);
+        try (DataSet db = dataSet()) {
+            DatabaseMigrator migrator = new DatabaseMigrator(db);
 
             List<String> firstRun = migrator.migrate();
             assertTrue(firstRun.contains("V20260815__batch_core_schema.sql"));
@@ -57,7 +56,7 @@ class MySqlMigrationsIT {
             List<String> secondRun = migrator.migrate();
             assertEquals(0, secondRun.size(), "migrations must not reapply");
 
-            TaskRepository repo = new JdbcTaskRepository(ds);
+            TaskRepository repo = new JdbcTaskRepository(db);
 
             ScheduledTask task = new ScheduledTask();
             task.setTaskName("it_noop_once");
@@ -85,9 +84,9 @@ class MySqlMigrationsIT {
 
     @Test
     void claimIsAtomicOnRealMySQL() throws Exception {
-        try (HikariDataSource ds = dataSource()) {
-            new DatabaseMigrator(ds).migrate();
-            TaskRepository repo = new JdbcTaskRepository(ds);
+        try (DataSet db = dataSet()) {
+            new DatabaseMigrator(db).migrate();
+            TaskRepository repo = new JdbcTaskRepository(db);
 
             ScheduledTask task = new ScheduledTask();
             task.setTaskName("it_claim_race");

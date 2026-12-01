@@ -75,14 +75,14 @@ public class Cli {
 
     private int daemon() {
         config.printSummary();
-        var ds = DataSourceFactory.create(config);
-        Scheduler scheduler = SchedulerBootstrap.start(ds, config);
+        var db = DataSetFactory.create(config);
+        Scheduler scheduler = SchedulerBootstrap.start(db, config);
         System.out.println("Scheduler started (worker=" + scheduler.getWorkerId() + "). Press Ctrl+C to stop.");
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             System.out.println("Shutting down...");
             SchedulerBootstrap.shutdown();
-            ds.close();
+            db.close();
         }));
 
         // Block until SIGINT/SIGTERM (fix Y6: the daemon never exits on its own).
@@ -153,8 +153,8 @@ public class Cli {
     }
 
     private int saveAndPrint(ScheduledTask t, String label) {
-        try (var ds = DataSourceFactory.create(config)) {
-            TaskRepository repo = new JdbcTaskRepository(ds);
+        try (var db = DataSetFactory.create(config)) {
+            TaskRepository repo = new JdbcTaskRepository(db);
             t = repo.save(t);
             System.out.println(label + ":");
             System.out.println("   ID       : " + t.getId());
@@ -178,8 +178,8 @@ public class Cli {
             return 1;
         }
         long id = Long.parseLong(args[1]);
-        try (var ds = DataSourceFactory.create(config)) {
-            TaskRepository repo = new JdbcTaskRepository(ds);
+        try (var db = DataSetFactory.create(config)) {
+            TaskRepository repo = new JdbcTaskRepository(db);
             ScheduledTask task = repo.findById(id);
             if (task == null) {
                 System.err.println("Task " + id + " not found");
@@ -215,8 +215,8 @@ public class Cli {
             return 1;
         }
         long id = Long.parseLong(args[1]);
-        try (var ds = DataSourceFactory.create(config)) {
-            TaskRepository repo = new JdbcTaskRepository(ds);
+        try (var db = DataSetFactory.create(config)) {
+            TaskRepository repo = new JdbcTaskRepository(db);
             ScheduledTask task = repo.findById(id);
             if (task == null) {
                 System.err.println("Task " + id + " not found");
@@ -244,8 +244,8 @@ public class Cli {
             System.err.println("Usage: " + label + " <id>");
             return 1;
         }
-        try (var ds = DataSourceFactory.create(config)) {
-            TaskRepository repo = new JdbcTaskRepository(ds);
+        try (var db = DataSetFactory.create(config)) {
+            TaskRepository repo = new JdbcTaskRepository(db);
             repo.updateStatus(Long.parseLong(args[1]), status);
             System.out.println("Task " + args[1] + " " + status.toLowerCase());
             return 0;
@@ -260,8 +260,8 @@ public class Cli {
             System.err.println("Usage: delete <id>");
             return 1;
         }
-        try (var ds = DataSourceFactory.create(config)) {
-            TaskRepository repo = new JdbcTaskRepository(ds);
+        try (var db = DataSetFactory.create(config)) {
+            TaskRepository repo = new JdbcTaskRepository(db);
             repo.delete(Long.parseLong(args[1]));
             System.out.println("Task " + args[1] + " deleted (execution logs cascade)");
             return 0;
@@ -278,8 +278,8 @@ public class Cli {
         }
         long id = Long.parseLong(args[1]);
         int limit = args.length > 2 ? Integer.parseInt(args[2]) : 20;
-        try (var ds = DataSourceFactory.create(config)) {
-            TaskRepository repo = new JdbcTaskRepository(ds);
+        try (var db = DataSetFactory.create(config)) {
+            TaskRepository repo = new JdbcTaskRepository(db);
             ScheduledTask t = repo.findById(id);
             if (t == null) {
                 System.err.println("Task " + id + " not found");
@@ -355,8 +355,8 @@ public class Cli {
     }
 
     private int status() {
-        try (var ds = DataSourceFactory.create(config)) {
-            TaskRepository repo = new JdbcTaskRepository(ds);
+        try (var db = DataSetFactory.create(config)) {
+            TaskRepository repo = new JdbcTaskRepository(db);
             System.out.println("Tasks by status:");
             for (String status : List.of("SCHEDULED", "RUNNING", "PAUSED", "STOPPED", "ERROR", "TIMEOUT", "COMPLETED")) {
                 List<ScheduledTask> tasks = repo.findByStatus(status);
@@ -396,8 +396,8 @@ public class Cli {
     }
 
     private int migrate() {
-        try (var ds = DataSourceFactory.create(config)) {
-            List<String> applied = new DatabaseMigrator(ds).migrate();
+        try (var db = DataSetFactory.create(config)) {
+            List<String> applied = new DatabaseMigrator(db).migrate();
             if (applied.isEmpty()) {
                 System.out.println("Schema is up to date.");
             } else {
@@ -413,7 +413,7 @@ public class Cli {
     /* ---------- Helpers ---------- */
 
     private TaskRepository newRepo() {
-        return new JdbcTaskRepository(DataSourceFactory.create(config));
+        return new JdbcTaskRepository(DataSetFactory.create(config));
     }
 
     private String joinTail(String[] args, int from) {

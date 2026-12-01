@@ -11,14 +11,14 @@ import com.devhub.batch.core.worker.MysqlGetLockLeaderElector;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.sql.DataSource;
+import vn.io.devhub.flowsql.DataSet;
 
 /**
  * Entry point — singleton managing the {@link Scheduler} instance.
  *
  * Usage (pure Java, no Spring):
- *   HikariDataSource ds = DataSourceFactory.create(config);
- *   Scheduler scheduler = SchedulerBootstrap.start(ds, config);
+ *   DataSet db = DataSetFactory.create(config);
+ *   Scheduler scheduler = SchedulerBootstrap.start(db, config);
  *   SchedulerBootstrap.shutdown();
  *
  * Leader election: MySQL deployments use GET_LOCK; other URLs (H2, tests,
@@ -34,20 +34,20 @@ public final class SchedulerBootstrap {
 
     private SchedulerBootstrap() {}
 
-    public static Scheduler start(DataSource dataSource, BatchConfig config) {
-        return start(dataSource, config, null);
+    public static Scheduler start(DataSet db, BatchConfig config) {
+        return start(db, config, null);
     }
 
-    public static Scheduler start(DataSource dataSource, BatchConfig config, WorkerInfo worker) {
+    public static Scheduler start(DataSet db, BatchConfig config, WorkerInfo worker) {
         if (INSTANCE != null) return INSTANCE;
         synchronized (LOCK) {
             if (INSTANCE != null) return INSTANCE;
             if (config.isMigrateOnStartup()) {
-                new DatabaseMigrator(dataSource).migrate();
+                new DatabaseMigrator(db).migrate();
             }
             WorkerInfo info = worker != null ? worker : config.getWorkerInfo();
-            TaskRepository repo = new JdbcTaskRepository(dataSource);
-            LeaderElector leader = electorFor(dataSource, config);
+            TaskRepository repo = new JdbcTaskRepository(db);
+            LeaderElector leader = electorFor(db, config);
             Scheduler scheduler = new Scheduler(config, repo, info, leader);
             scheduler.start();
             REPOSITORY = repo;
@@ -56,10 +56,12 @@ public final class SchedulerBootstrap {
         }
     }
 
-    private static LeaderElector electorFor(DataSource dataSource, BatchConfig config) {
+    private static LeaderElector electorFor(DataSet db, BatchConfig config) {
         String url = config.getDbUrl();
         if (url != null && url.startsWith("jdbc:mysql")) {
-            return new MysqlGetLockLeaderElector(dataSource, config.getLeaderLockName());
+            // The advisory lock lives on one dedicated connection that stays open
+            // while the node is leader — raw JDBC over the FlowSQL pool it is.
+            return new MysqlGetLockLeaderElector(db.getDataSource(), config.getLeaderLockName());
         }
         log.info("event=leader.single_node (non-MySQL URL, always-leader mode)");
         return new AlwaysLeaderElector();
@@ -67,7 +69,7 @@ public final class SchedulerBootstrap {
 
     public static Scheduler getInstance() {
         if (INSTANCE == null) {
-            throw new IllegalStateException("Scheduler not started. Call start(dataSource, config) first.");
+            throw new IllegalStateException("Scheduler not started. Call start(dataSet, config) first.");
         }
         return INSTANCE;
     }

@@ -5,8 +5,7 @@ import com.devhub.batch.core.SchedulerBootstrap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.SmartLifecycle;
-
-import javax.sql.DataSource;
+import vn.io.devhub.flowsql.DataSet;
 
 /**
  * Starts/stops the core scheduler engine with the Spring application context.
@@ -17,13 +16,13 @@ public class SchedulerLifecycle implements SmartLifecycle {
 
     private static final Logger log = LoggerFactory.getLogger(SchedulerLifecycle.class);
 
-    private final DataSource dataSource;
+    private final DataSet db;
     private final com.devhub.batch.core.config.BatchConfig config;
     private volatile boolean running;
     private volatile Scheduler scheduler;
 
-    public SchedulerLifecycle(DataSource dataSource, com.devhub.batch.core.config.BatchConfig config) {
-        this.dataSource = dataSource;
+    public SchedulerLifecycle(DataSet db, com.devhub.batch.core.config.BatchConfig config) {
+        this.db = db;
         this.config = config;
     }
 
@@ -35,7 +34,7 @@ public class SchedulerLifecycle implements SmartLifecycle {
             return;
         }
         config.printSummary();
-        this.scheduler = SchedulerBootstrap.start(dataSource, config);
+        this.scheduler = SchedulerBootstrap.start(db, config);
         this.running = true;
         log.info("event=scheduler.lifecycle_started worker={}", scheduler.getWorkerId());
     }

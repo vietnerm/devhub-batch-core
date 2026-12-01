@@ -2,8 +2,6 @@ package com.devhub.batch.api.dto;
 
 import com.devhub.batch.core.model.ScheduledTask;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -28,41 +26,8 @@ public final class TaskDtos {
                     t.getLastRunAt(), t.getNextRunAt(), t.getCreatedAt(), t.getUpdatedAt());
         }
 
-        public static TaskDto fromRow(ResultSet rs) throws SQLException {
-            LocalDateTime sched = ts(rs, "SCHEDULED_TIME");
-            LocalDateTime start = ts(rs, "START_AT");
-            LocalDateTime end = ts(rs, "END_AT");
-            LocalDateTime claimed = ts(rs, "CLAIMED_AT");
-            LocalDateTime last = ts(rs, "LAST_RUN_AT");
-            LocalDateTime next = ts(rs, "NEXT_RUN_AT");
-            LocalDateTime created = ts(rs, "CREATED_AT");
-            LocalDateTime updated = ts(rs, "UPDATED_AT");
-            int requeue = rs.getInt("REQUEUE_ON_FAILURE");
-            int timeout = rs.getInt("TIMEOUT_SECONDS");
-            return new TaskDto(
-                    rs.getLong("ID"),
-                    rs.getString("FUNCTION_CODE"),
-                    rs.getString("FUNCTION_NAME"),
-                    rs.getString("TASK_NAME"),
-                    rs.getString("BEAN_CLASS"),
-                    rs.getString("SCHEDULE_TYPE"),
-                    rs.getString("CRON_EXPRESSION"),
-                    sched, start, end,
-                    rs.getString("TIMEZONE"),
-                    rs.getString("MISFIRE_POLICY"),
-                    rs.getString("STATUS"),
-                    rs.getInt("PRIORITY"),
-                    rs.getString("DESCRIPTION"),
-                    requeue != 0,
-                    timeout,
-                    rs.getString("WORKER_ID"),
-                    claimed, last, next, created, updated);
-        }
-
-        private static LocalDateTime ts(ResultSet rs, String column) throws SQLException {
-            java.sql.Timestamp value = rs.getTimestamp(column);
-            return value != null ? value.toLocalDateTime() : null;
-        }
+        // Row (Map<String,Object>) -> TaskDto mapping lives in
+        // com.devhub.batch.api.dao.map.TaskRowMapper (MapStruct).
     }
 
     public record TaskPage(List<TaskDto> items, long total, int page, int size) {}

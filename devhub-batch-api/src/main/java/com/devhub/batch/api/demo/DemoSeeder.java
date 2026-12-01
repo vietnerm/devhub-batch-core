@@ -9,13 +9,14 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.annotation.Order;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+import vn.io.devhub.flowsql.DataSet;
 
-import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
@@ -32,18 +33,18 @@ public class DemoSeeder implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(DemoSeeder.class);
 
     private final TaskRepository repo;
-    private final JdbcTemplate jdbc;
+    private final DataSet db;
 
-    public DemoSeeder(TaskRepository repo, JdbcTemplate jdbc) {
+    public DemoSeeder(TaskRepository repo, DataSet db) {
         this.repo = repo;
-        this.jdbc = jdbc;
+        this.db = db;
     }
 
     @Override
     public void run(ApplicationArguments args) {
-        Long taskCount = jdbc.queryForObject("SELECT COUNT(*) FROM SYS_SCHEDULED_TASKS", Long.class);
-        if (taskCount != null && taskCount > 0) {
-            log.info("event=demo.seed_skipped tasks={}", taskCount);
+        Object taskCount = db.queryScalar("SELECT COUNT(*) FROM SYS_SCHEDULED_TASKS", DataSet.params());
+        if (taskCount instanceof Number n && n.longValue() > 0) {
+            log.info("event=demo.seed_skipped tasks={}", n.longValue());
             return;
         }
         List<ScheduledTask> seeded = seedTasks();
@@ -144,10 +145,10 @@ public class DemoSeeder implements ApplicationRunner {
     private void seedExecutionLogs(List<ScheduledTask> tasks) {
         String sql = "INSERT INTO SYS_TASK_EXECUTION_LOGS "
                 + "(TASK_ID, WORKER_ID, STATUS, RESULT, ERROR_MESSAGE, EXECUTED_AT, STARTED_AT, FINISHED_AT, DURATION_MS) "
-                + "VALUES (?,?,?,?,?,?,?,?,?)";
+                + "VALUES (:taskId,:workerId,:status,:result,:errorMessage,:executedAt,:startedAt,:finishedAt,:durationMs)";
         ThreadLocalRandom rnd = ThreadLocalRandom.current();
         String[] workers = {"demo-worker-01", "demo-worker-02"};
-        List<Object[]> rows = new ArrayList<>();
+        List<Map<String, Object>> rows = new ArrayList<>();
 
         List<ScheduledTask> live = tasks.stream()
                 .filter(t -> List.of("DEMO_HELLO_BATCH", "DEMO_SYNC_ORDERS", "DEMO_HEALTH_CHECK", "DEMO_FLAKE_PAYMENT")
@@ -183,58 +184,64 @@ public class DemoSeeder implements ApplicationRunner {
                         + "Simulated execution #" + i + " on " + worker + "\n"
                         + "JobName: [" + task.getTaskName() + "] is "
                         + ("SUCCESS".equals(status) ? "Done" : "ERROR: " + (error == null ? "unknown" : error));
-                rows.add(new Object[]{
-                        task.getId(), worker, status, result, error,
-                        Timestamp.valueOf(executedAt),
-                        Timestamp.valueOf(executedAt.minusNanos(duration * 1_000_000L)),
-                        Timestamp.valueOf(executedAt),
-                        duration});
+                Map<String, Object> row = new HashMap<>();
+                row.put("taskId", task.getId());
+                row.put("workerId", worker);
+                row.put("status", status);
+                row.put("result", result);
+                row.put("errorMessage", error);
+                row.put("executedAt", executedAt);
+                row.put("startedAt", executedAt.minusNanos(duration * 1_000_000L));
+                row.put("finishedAt", executedAt);
+                row.put("durationMs", duration);
+                rows.add(row);
             }
         }
-        jdbc.batchUpdate(sql, rows);
+        db.batch(sql, rows);
     }
 
     private void seedFakeWorkers() {
         LocalDateTime now = Times.nowUtc();
-        jdbc.update("""
+        String sql = """
                 INSERT INTO SYS_SCHEDULER_WORKERS
                 (WORKER_ID, OWNER_ID, OWNER_NAME, OWNER_EMAIL, MACHINE_NAME, HOSTNAME, PRIVATE_IP, PUBLIC_IP,
                  OS_NAME, OS_ARCH, JAVA_VERSION, APP_VERSION, ENVIRONMENT, LOCATION, STATUS,
                  CURRENT_TASK_ID, CURRENT_TASK_NAME, STARTED_AT, LAST_HEARTBEAT_AT, LAST_ERROR)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                "demo-worker-01", "devhub", "DevHub Batch", "devops@devhub.local",
-                "vn-hcm-batch-01", "vn-hcm-batch-01", "10.20.1.15", "unknown",
-                "Linux", "amd64", "21.0.13", "devhub-batch-core-2.0.0", "production", "HCM DC-1",
-                "STALE", null, "DEMO_LEGACY_IMPORT",
-                Timestamp.valueOf(now.minusHours(5)), Timestamp.valueOf(now.minusHours(3)),
-                "Worker lost connection mid-run — kept for forensic (claim released by Y1 recovery)");
+                VALUES (:workerId,:ownerId,:ownerName,:ownerEmail,:machineName,:hostname,:privateIp,:publicIp,
+                        :osName,:osArch,:javaVersion,:appVersion,:environment,:location,:status,
+                        :currentTaskId,:currentTaskName,:startedAt,:lastHeartbeatAt,:lastError)
+                """;
+        db.execute(sql, DataSet.params(
+                "workerId", "demo-worker-01", "ownerId", "devhub", "ownerName", "DevHub Batch",
+                "ownerEmail", "devops@devhub.local",
+                "machineName", "vn-hcm-batch-01", "hostname", "vn-hcm-batch-01",
+                "privateIp", "10.20.1.15", "publicIp", "unknown",
+                "osName", "Linux", "osArch", "amd64", "javaVersion", "21.0.13",
+                "appVersion", "devhub-batch-core-2.0.0", "environment", "production", "location", "HCM DC-1",
+                "status", "STALE", "currentTaskId", null, "currentTaskName", "DEMO_LEGACY_IMPORT",
+                "startedAt", now.minusHours(5), "lastHeartbeatAt", now.minusHours(3),
+                "lastError", "Worker lost connection mid-run — kept for forensic (claim released by Y1 recovery)"));
 
-        jdbc.update("""
-                INSERT INTO SYS_SCHEDULER_WORKERS
-                (WORKER_ID, OWNER_ID, OWNER_NAME, OWNER_EMAIL, MACHINE_NAME, HOSTNAME, PRIVATE_IP, PUBLIC_IP,
-                 OS_NAME, OS_ARCH, JAVA_VERSION, APP_VERSION, ENVIRONMENT, LOCATION, STATUS,
-                 CURRENT_TASK_ID, CURRENT_TASK_NAME, STARTED_AT, LAST_HEARTBEAT_AT, LAST_ERROR)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                "demo-worker-02", "devhub", "DevHub Batch", "devops@devhub.local",
-                "vn-hcm-batch-02", "vn-hcm-batch-02", "10.20.1.16", "unknown",
-                "Linux", "amd64", "21.0.13", "devhub-batch-core-2.0.0", "production", "HCM DC-1",
-                "STALE", null, null,
-                Timestamp.valueOf(now.minusHours(4)), Timestamp.valueOf(now.minusHours(2)), null);
+        db.execute(sql, DataSet.params(
+                "workerId", "demo-worker-02", "ownerId", "devhub", "ownerName", "DevHub Batch",
+                "ownerEmail", "devops@devhub.local",
+                "machineName", "vn-hcm-batch-02", "hostname", "vn-hcm-batch-02",
+                "privateIp", "10.20.1.16", "publicIp", "unknown",
+                "osName", "Linux", "osArch", "amd64", "javaVersion", "21.0.13",
+                "appVersion", "devhub-batch-core-2.0.0", "environment", "production", "location", "HCM DC-1",
+                "status", "STALE", "currentTaskId", null, "currentTaskName", null,
+                "startedAt", now.minusHours(4), "lastHeartbeatAt", now.minusHours(2),
+                "lastError", null));
 
-        jdbc.update("""
-                INSERT INTO SYS_SCHEDULER_WORKERS
-                (WORKER_ID, OWNER_ID, OWNER_NAME, OWNER_EMAIL, MACHINE_NAME, HOSTNAME, PRIVATE_IP, PUBLIC_IP,
-                 OS_NAME, OS_ARCH, JAVA_VERSION, APP_VERSION, ENVIRONMENT, LOCATION, STATUS,
-                 CURRENT_TASK_ID, CURRENT_TASK_NAME, STARTED_AT, LAST_HEARTBEAT_AT, LAST_ERROR)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,
-                "demo-worker-03", "devhub", "DevHub Batch", "devops@devhub.local",
-                "vn-hn-batch-03", "vn-hn-batch-03", "10.30.8.21", "unknown",
-                "Linux", "amd64", "21.0.13", "devhub-batch-core-1.9.0", "production", "HN DC-2",
-                "OFFLINE", null, null,
-                Timestamp.valueOf(now.minusHours(50)), Timestamp.valueOf(now.minusHours(26)),
-                "Decommissioned node (drained)");
+        db.execute(sql, DataSet.params(
+                "workerId", "demo-worker-03", "ownerId", "devhub", "ownerName", "DevHub Batch",
+                "ownerEmail", "devops@devhub.local",
+                "machineName", "vn-hn-batch-03", "hostname", "vn-hn-batch-03",
+                "privateIp", "10.30.8.21", "publicIp", "unknown",
+                "osName", "Linux", "osArch", "amd64", "javaVersion", "21.0.13",
+                "appVersion", "devhub-batch-core-1.9.0", "environment", "production", "location", "HN DC-2",
+                "status", "OFFLINE", "currentTaskId", null, "currentTaskName", null,
+                "startedAt", now.minusHours(50), "lastHeartbeatAt", now.minusHours(26),
+                "lastError", "Decommissioned node (drained)"));
     }
 }
