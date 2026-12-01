@@ -1,14 +1,15 @@
-spring:
-  datasource:
-    url: ${DB_URL:jdbc:mysql://localhost:3306/devhub_rbac}
-    username: ${DB_USERNAME:root}
-    password: ${BATCH_DB_PASSWORD:}
-    hikari:
-      maximum-pool-size: ${DB_POOL_SIZE:10}
-      minimum-idle: 2
-  sql:
-    init:
-      mode: never
+# FlowSQL datasource for MySQL deployments (replaces spring.datasource):
+# core DatabaseMigrator applies V20260815__batch_core_schema.sql on startup.
+flowsql:
+  datasources:
+    main:
+      type: mysql
+      jdbc-url: ${DB_URL:jdbc:mysql://localhost:3306/devhub_rbac}
+      username: ${DB_USERNAME:root}
+      password: ${BATCH_DB_PASSWORD:}
+      max-pool-size: ${DB_POOL_SIZE:10}
+      min-idle: 2
+      slow-query-ms: 500
 
 batch:
   # MySQL deployments: core DatabaseMigrator applies V20260815__batch_core_schema.sql.

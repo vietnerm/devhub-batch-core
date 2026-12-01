@@ -1,23 +1,22 @@
 package com.devhub.batch.api.dao;
 
+import com.devhub.batch.api.dao.map.MonitorRowMapper;
 import com.devhub.batch.api.dto.MonitorDtos.WorkerDto;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import vn.io.devhub.flowsql.DataSet;
 
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.sql.Timestamp;
-import java.time.LocalDateTime;
 import java.util.List;
 
 /** Read model over SYS_SCHEDULER_WORKERS (worker registry, heartbeat-based). */
 @Repository
 public class WorkerQueryDao {
 
-    private final JdbcTemplate jdbc;
+    private final DataSet db;
+    private final MonitorRowMapper monitorMapper;
 
-    public WorkerQueryDao(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+    public WorkerQueryDao(DataSet db, MonitorRowMapper monitorMapper) {
+        this.db = db;
+        this.monitorMapper = monitorMapper;
     }
 
     public List<WorkerDto> listAll() {
@@ -29,33 +28,6 @@ public class WorkerQueryDao {
                 ORDER BY CASE STATUS WHEN 'ONLINE' THEN 0 WHEN 'STALE' THEN 1 ELSE 2 END,
                          LAST_HEARTBEAT_AT DESC
                 """;
-        return jdbc.query(sql, this::map);
-    }
-
-    private WorkerDto map(ResultSet rs, int i) throws SQLException {
-        return new WorkerDto(
-                rs.getString("WORKER_ID"),
-                rs.getString("OWNER_ID"),
-                rs.getString("OWNER_NAME"),
-                rs.getString("MACHINE_NAME"),
-                rs.getString("HOSTNAME"),
-                rs.getString("PRIVATE_IP"),
-                rs.getString("PUBLIC_IP"),
-                rs.getString("OS_NAME"),
-                rs.getString("OS_ARCH"),
-                rs.getString("JAVA_VERSION"),
-                rs.getString("APP_VERSION"),
-                rs.getString("ENVIRONMENT"),
-                rs.getString("LOCATION"),
-                rs.getString("STATUS"),
-                rs.getObject("CURRENT_TASK_ID") == null ? null : rs.getLong("CURRENT_TASK_ID"),
-                rs.getString("CURRENT_TASK_NAME"),
-                toLdt(rs.getTimestamp("STARTED_AT")),
-                toLdt(rs.getTimestamp("LAST_HEARTBEAT_AT")),
-                rs.getString("LAST_ERROR"));
-    }
-
-    private static LocalDateTime toLdt(Timestamp ts) {
-        return ts != null ? ts.toLocalDateTime() : null;
+        return monitorMapper.workerFromRows(db.query(sql));
     }
 }

@@ -6,6 +6,7 @@ import com.devhub.batch.core.schedule.ScheduleValidator;
 import com.devhub.batch.core.support.H2Support;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import vn.io.devhub.flowsql.DataSet;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -116,8 +117,8 @@ class JdbcTaskRepositoryTest {
         // Crash of dead-worker: claim is 2 hours old, timeout is 1 hour.
         // Recovery/requeue puts the task back to SCHEDULED keeping the old claim,
         // exactly like markTaskTimeout(..., requeueNextRun) does.
-        h2.update("UPDATE SYS_SCHEDULED_TASKS SET CLAIMED_AT = ?, STATUS = 'SCHEDULED' WHERE ID = ?",
-                Timestamps.of(LocalDateTime.now().minusHours(2)), id);
+        h2.update("UPDATE SYS_SCHEDULED_TASKS SET CLAIMED_AT = :claimedAt, STATUS = 'SCHEDULED' WHERE ID = :id",
+                DataSet.params("claimedAt", LocalDateTime.now().minusHours(2), "id", id));
         assertTrue(h2.repo().claimTask(id, "w2", LocalDateTime.now()));
     }
 
@@ -183,10 +184,5 @@ class JdbcTaskRepositoryTest {
 
         h2.repo().purgeLogsBefore(LocalDateTime.now().minusDays(30));
         assertEquals(5, h2.repo().findLogsByTaskId(id, 100).size());
-    }
-
-    /** Timestamp holder keeping the test imports tidy. */
-    private static final class Timestamps {
-        static java.sql.Timestamp of(LocalDateTime dt) { return java.sql.Timestamp.valueOf(dt); }
     }
 }

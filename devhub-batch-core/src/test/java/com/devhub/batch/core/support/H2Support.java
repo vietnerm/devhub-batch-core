@@ -1,53 +1,49 @@
 package com.devhub.batch.core.support;
 
 import com.devhub.batch.core.repository.JdbcTaskRepository;
-import com.zaxxer.hikari.HikariDataSource;
+import vn.io.devhub.flowsql.DataSet;
 
-import javax.sql.DataSource;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
- * In-memory H2 (MySQL compatibility mode) database with the scheduler schema,
- * used by fast unit tests. Each instance gets a fresh database name.
+ * In-memory H2 (MySQL compatibility mode) database served by a FlowSQL
+ * {@link DataSet}, with the scheduler schema applied — used by fast unit
+ * tests. Each instance gets a fresh database name.
  */
 public final class H2Support implements AutoCloseable {
 
-    private final HikariDataSource ds;
+    private final DataSet db;
     private final JdbcTaskRepository repo;
 
-    private H2Support(HikariDataSource ds, JdbcTaskRepository repo) {
-        this.ds = ds;
+    private H2Support(DataSet db, JdbcTaskRepository repo) {
+        this.db = db;
         this.repo = repo;
     }
 
     public static H2Support create() {
         String name = "batch_" + Long.toUnsignedString(System.nanoTime());
-        HikariDataSource ds = new HikariDataSource();
-        ds.setJdbcUrl("jdbc:h2:mem:" + name
-                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;DB_CLOSE_DELAY=-1");
-        ds.setUsername("sa");
-        ds.setPassword("");
-        ds.setMaximumPoolSize(4);
-        ds.setPoolName("h2-" + name);
-        applySchema(ds);
-        return new H2Support(ds, new JdbcTaskRepository(ds));
+        DataSet db = DataSet.h2(name)
+                .jdbcUrl("jdbc:h2:mem:" + name
+                        + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;DB_CLOSE_DELAY=-1")
+                .user("sa")
+                .pass("")
+                .maxPoolSize(4)
+                .poolName("h2-" + name);
+        applySchema(db);
+        return new H2Support(db, new JdbcTaskRepository(db));
     }
 
-    private static void applySchema(DataSource ds) {
+    private static void applySchema(DataSet db) {
         for (String statement : splitStatements(readSchema())) {
-            try (Connection c = ds.getConnection(); Statement st = c.createStatement()) {
-                st.execute(statement);
-            } catch (SQLException e) {
+            try {
+                db.execute(statement);
+            } catch (RuntimeException e) {
                 throw new IllegalStateException("schema-h2.sql failed: " + statement, e);
             }
         }
@@ -86,34 +82,21 @@ public final class H2Support implements AutoCloseable {
 
     public JdbcTaskRepository repo() { return repo; }
 
-    public DataSource dataSource() { return ds; }
+    public DataSet db() { return db; }
 
-    /** Direct JDBC helper for test setup/verification. */
-    public int update(String sql, Object... args) {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
-            return ps.executeUpdate();
-        } catch (SQLException e) {
-            throw new IllegalStateException(e);
-        }
+    /** Direct FlowSQL helper for test setup/verification (named parameters). */
+    public int update(String sql, Map<String, Object> params) {
+        return db.execute(sql, params);
     }
 
     /** Returns the first column of the first row as a string (null when SQL NULL). */
-    public String queryString(String sql, Object... args) {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            for (int i = 0; i < args.length; i++) ps.setObject(i + 1, args[i]);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) return null;
-                Object value = rs.getObject(1);
-                return rs.wasNull() ? null : String.valueOf(value);
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException(e);
-        }
+    public String queryString(String sql) {
+        Object value = db.queryScalar(sql, Map.of());
+        return value == null ? null : String.valueOf(value);
     }
 
     @Override
     public void close() {
-        ds.close();
+        db.close();
     }
 }

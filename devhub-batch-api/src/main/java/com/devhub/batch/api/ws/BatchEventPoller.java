@@ -1,16 +1,17 @@
 package com.devhub.batch.api.ws;
 
 import com.devhub.batch.api.dao.LogQueryDao;
+import com.devhub.batch.api.dao.map.TaskRowMapper;
 import com.devhub.batch.api.dto.MonitorDtos.LogDto;
 import com.devhub.batch.api.dto.MonitorDtos.WorkerDto;
 import com.devhub.batch.api.dao.WorkerQueryDao;
 import com.devhub.batch.api.dto.TaskDtos.TaskDto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.context.annotation.DependsOn;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import vn.io.devhub.flowsql.DataSet;
 
 import jakarta.annotation.PostConstruct;
 import java.util.HashMap;
@@ -30,7 +31,8 @@ public class BatchEventPoller {
 
     private static final Logger log = LoggerFactory.getLogger(BatchEventPoller.class);
 
-    private final JdbcTemplate jdbc;
+    private final DataSet db;
+    private final TaskRowMapper taskRowMapper;
     private final LogQueryDao logQueryDao;
     private final WorkerQueryDao workerQueryDao;
     private final BatchEventSocketHandler handler;
@@ -39,11 +41,13 @@ public class BatchEventPoller {
     private final Map<Long, String> taskFingerprints = new HashMap<>();
     private String workerSnapshot = "";
 
-    public BatchEventPoller(JdbcTemplate jdbc,
+    public BatchEventPoller(DataSet db,
+                            TaskRowMapper taskRowMapper,
                             LogQueryDao logQueryDao,
                             WorkerQueryDao workerQueryDao,
                             BatchEventSocketHandler handler) {
-        this.jdbc = jdbc;
+        this.db = db;
+        this.taskRowMapper = taskRowMapper;
         this.logQueryDao = logQueryDao;
         this.workerQueryDao = workerQueryDao;
         this.handler = handler;
@@ -75,8 +79,7 @@ public class BatchEventPoller {
     }
 
     private void diffTasks() {
-        List<TaskDto> tasks = jdbc.query(
-                "SELECT * FROM SYS_SCHEDULED_TASKS", (rs, i) -> TaskDto.fromRow(rs));
+        List<TaskDto> tasks = taskRowMapper.fromRows(db.query("SELECT * FROM SYS_SCHEDULED_TASKS"));
         Map<Long, String> current = new HashMap<>();
         for (TaskDto task : tasks) {
             String fingerprint = String.join("|",

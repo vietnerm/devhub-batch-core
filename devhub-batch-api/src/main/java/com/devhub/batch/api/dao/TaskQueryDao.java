@@ -1,11 +1,13 @@
 package com.devhub.batch.api.dao;
 
+import com.devhub.batch.api.dao.map.TaskRowMapper;
 import com.devhub.batch.api.dto.TaskDtos.TaskDto;
 import com.devhub.batch.api.dto.TaskDtos.TaskPage;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import vn.io.devhub.flowsql.DataSet;
+import vn.io.devhub.flowsql.Rows;
 
-import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,51 +24,54 @@ public class TaskQueryDao {
 
     private static final Set<String> SORTABLE = Set.of("ID", "TASK_NAME", "STATUS", "NEXT_RUN_AT", "LAST_RUN_AT", "PRIORITY");
 
-    private final JdbcTemplate jdbc;
+    private final DataSet db;
+    private final TaskRowMapper taskMapper;
 
-    public TaskQueryDao(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+    public TaskQueryDao(DataSet db, TaskRowMapper taskMapper) {
+        this.db = db;
+        this.taskMapper = taskMapper;
     }
 
     public TaskPage page(String status, String q, int page, int size, String sort, String dir) {
         StringBuilder where = new StringBuilder(" WHERE 1=1");
-        List<Object> args = new ArrayList<>();
+        Map<String, Object> args = new HashMap<>();
         if (status != null && !status.isBlank() && !"ALL".equalsIgnoreCase(status)) {
-            where.append(" AND STATUS = ?");
-            args.add(status.trim().toUpperCase());
+            where.append(" AND STATUS = :status");
+            args.put("status", status.trim().toUpperCase());
         }
         if (q != null && !q.isBlank()) {
             String like = "%" + q.trim() + "%";
-            where.append(" AND (TASK_NAME LIKE ? OR BEAN_CLASS LIKE ? OR COALESCE(FUNCTION_CODE,'') LIKE ? OR COALESCE(DESCRIPTION,'') LIKE ?)");
-            args.add(like);
-            args.add(like);
-            args.add(like);
-            args.add(like);
+            where.append(" AND (TASK_NAME LIKE :q0 OR BEAN_CLASS LIKE :q1"
+                    + " OR COALESCE(FUNCTION_CODE,'') LIKE :q2 OR COALESCE(DESCRIPTION,'') LIKE :q3)");
+            args.put("q0", like);
+            args.put("q1", like);
+            args.put("q2", like);
+            args.put("q3", like);
         }
 
         String column = sort != null ? sort.trim().toUpperCase() : "ID";
         if (!SORTABLE.contains(column)) column = "ID";
         String direction = "desc".equalsIgnoreCase(dir) ? "DESC" : "ASC";
 
-        long total = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM SYS_SCHEDULED_TASKS" + where, Long.class, args.toArray());
+        long total = ((Number) db.queryScalar(
+                "SELECT COUNT(*) FROM SYS_SCHEDULED_TASKS" + where, args)).longValue();
 
         String sql = "SELECT * FROM SYS_SCHEDULED_TASKS" + where
                 + " ORDER BY " + column + " " + direction + ", ID DESC"
-                + " LIMIT ? OFFSET ?";
-        List<Object> pageArgs = new ArrayList<>(args);
-        pageArgs.add(size);
-        pageArgs.add((long) Math.max(0, page - 1) * size);
+                + " LIMIT :lim OFFSET :off";
+        args.put("lim", size);
+        args.put("off", (long) Math.max(0, page - 1) * size);
 
-        List<TaskDto> items = jdbc.query(sql, (rs, i) -> TaskDto.fromRow(rs), pageArgs.toArray());
+        List<TaskDto> items = taskMapper.fromRows(db.query(sql, args));
         return new TaskPage(items, total, page, size);
     }
 
     public Map<String, Long> countByStatus() {
         Map<String, Long> counts = new LinkedHashMap<>();
-        jdbc.query("SELECT STATUS, COUNT(*) AS C FROM SYS_SCHEDULED_TASKS GROUP BY STATUS", rs -> {
-            counts.put(rs.getString("STATUS"), rs.getLong("C"));
-        });
+        for (Map<String, Object> row : db.query(
+                "SELECT STATUS, COUNT(*) AS C FROM SYS_SCHEDULED_TASKS GROUP BY STATUS")) {
+            counts.put(Rows.str(row, "STATUS"), Rows.getLong(row, "C", 0));
+        }
         return counts;
     }
 }

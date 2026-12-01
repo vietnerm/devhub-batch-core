@@ -9,8 +9,8 @@ import java.util.TimeZone;
  * DevHub Batch API — Spring Boot 3 facade over devhub-batch-core.
  *
  * The core engine (Scheduler/TaskJob/JdbcTaskRepository) is used as a plain
- * library: the API shares the same DataSource and NEVER bypasses core logic
- * for writes. Reads (pagination, stats) go through a dedicated JdbcTemplate
+ * library: the API shares the same FlowSQL DataSet and NEVER bypasses core
+ * logic for writes. Reads (pagination, stats) go through dedicated DAOs
  * read model on the same SYS_ tables.
  */
 @SpringBootApplication

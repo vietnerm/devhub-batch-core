@@ -2,8 +2,9 @@ package com.devhub.batch.core.migrate;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import vn.io.devhub.flowsql.DataSet;
+import vn.io.devhub.flowsql.Rows;
 
-import javax.sql.DataSource;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.InputStream;
@@ -11,11 +12,6 @@ import java.io.InputStreamReader;
 import java.net.JarURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
@@ -24,71 +20,67 @@ import java.util.TreeSet;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 
+import static vn.io.devhub.flowsql.DataSet.params;
+
 /**
  * Minimal versioned SQL migration runner (Flyway-style file naming, no
  * dependency): executes classpath db/migration/*.sql in lexical order once,
  * tracking applied versions in SYS_BATCH_MIGRATIONS.
+ *
+ * The whole run shares one connection via the FlowSQL thread-bound
+ * transaction — required because the guarded MySQL ALTERs pack
+ * SET/PREPARE/EXECUTE/DEALLOCATE sequences that must run on the same session.
  */
 public final class DatabaseMigrator {
 
     private static final Logger log = LoggerFactory.getLogger(DatabaseMigrator.class);
     private static final String BASE = "db/migration";
 
-    private final DataSource dataSource;
+    private final DataSet db;
 
-    public DatabaseMigrator(DataSource dataSource) {
-        this.dataSource = dataSource;
+    public DatabaseMigrator(DataSet db) {
+        this.db = db;
     }
 
     public synchronized List<String> migrate() {
         List<String> applied = new ArrayList<>();
-        try (Connection c = dataSource.getConnection()) {
-            ensureRegistry(c);
-            Set<String> done = alreadyApplied(c);
+        db.inTransaction(() -> {
+            ensureRegistry();
+            Set<String> done = alreadyApplied();
             for (String script : scanScripts()) {
                 if (done.contains(script)) continue;
-                apply(c, script);
-                markApplied(c, script);
+                apply(script);
+                markApplied(script);
                 applied.add(script);
                 log.info("event=migration.applied version={}", script);
             }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Migration failed", e);
-        }
+        });
         return applied;
     }
 
-    private void ensureRegistry(Connection c) throws SQLException {
-        try (Statement st = c.createStatement()) {
-            st.execute("CREATE TABLE IF NOT EXISTS SYS_BATCH_MIGRATIONS ("
-                    + "VERSION VARCHAR(190) PRIMARY KEY, "
-                    + "APPLIED_AT DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)");
-        }
+    private void ensureRegistry() {
+        db.execute("CREATE TABLE IF NOT EXISTS SYS_BATCH_MIGRATIONS ("
+                + "VERSION VARCHAR(190) PRIMARY KEY, "
+                + "APPLIED_AT DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)");
     }
 
-    private Set<String> alreadyApplied(Connection c) throws SQLException {
+    private Set<String> alreadyApplied() {
         Set<String> done = new TreeSet<>();
-        try (Statement st = c.createStatement();
-             ResultSet rs = st.executeQuery("SELECT VERSION FROM SYS_BATCH_MIGRATIONS")) {
-            while (rs.next()) done.add(rs.getString(1));
+        for (java.util.Map<String, Object> row : db.query("SELECT VERSION FROM SYS_BATCH_MIGRATIONS")) {
+            done.add(Rows.str(row, "VERSION"));
         }
         return done;
     }
 
-    private void apply(Connection c, String script) throws SQLException {
+    private void apply(String script) {
         String sql = readResource(BASE + "/" + script);
         for (String statement : splitStatements(sql)) {
-            try (Statement st = c.createStatement()) {
-                st.execute(statement);
-            }
+            db.execute(statement);
         }
     }
 
-    private void markApplied(Connection c, String script) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("INSERT INTO SYS_BATCH_MIGRATIONS (VERSION) VALUES (?)")) {
-            ps.setString(1, script);
-            ps.executeUpdate();
-        }
+    private void markApplied(String script) {
+        db.execute("INSERT INTO SYS_BATCH_MIGRATIONS (VERSION) VALUES (:version)", params("version", script));
     }
 
     private String readResource(String path) {
