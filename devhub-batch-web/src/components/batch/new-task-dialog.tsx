@@ -131,7 +131,7 @@ function NewTaskDialogContent({
           description: form.description.trim() || null,
         }),
       });
-      toast.success("Đã tạo task — scheduler sẽ lên lịch trong vòng 1 giây (dispatch loop)");
+      toast.success("Đã tạo job mới");
       onCreated();
       onOpenChange(false);
     } catch (e) {
@@ -145,7 +145,7 @@ function NewTaskDialogContent({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[92vh] overflow-y-auto rounded-2xl sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>Tạo task mới</DialogTitle>
+          <DialogTitle>Tạo job mới</DialogTitle>
           <DialogDescription>
             Task được lưu qua core repository — cron 6 fields (giây phút giờ ngày tháng thứ),
             NEXT_RUN_AT được tính tự động theo timezone.
@@ -371,7 +371,7 @@ function NewTaskDialogContent({
             </Button>
             <Button type="submit" className="rounded-xl" disabled={submitting}>
               {submitting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Tạo task
+              Tạo job
             </Button>
           </div>
         </form>

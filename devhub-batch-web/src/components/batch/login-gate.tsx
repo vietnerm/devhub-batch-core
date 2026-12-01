@@ -45,7 +45,7 @@ export function LoginGate({ onLogin }: { onLogin: (auth: BatchAuth) => void }) {
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-2">
-              <Label htmlFor="username">Tên đăng nhập (Username)</Label>
+              <Label htmlFor="username">Tài khoản</Label>
               <Input
                 id="username"
                 autoComplete="username"
@@ -55,7 +55,7 @@ export function LoginGate({ onLogin }: { onLogin: (auth: BatchAuth) => void }) {
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="password">Mật khẩu (Password)</Label>
+              <Label htmlFor="password">Mật khẩu</Label>
               <Input
                 id="password"
                 type="password"
@@ -72,7 +72,7 @@ export function LoginGate({ onLogin }: { onLogin: (auth: BatchAuth) => void }) {
             )}
             <Button type="submit" className="w-full" disabled={busy}>
               {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Đăng nhập (Sign in)
+              Đăng nhập
             </Button>
           </form>
           <div className="mt-4 flex items-start gap-2 rounded-lg bg-stone-50 border border-stone-100 px-3 py-2">
