@@ -66,7 +66,6 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
   const [runTaskId, setRunTaskId] = useState<number | null>(null);
   const [acting, setActing] = useState(false);
   const [armedDeleteId, setArmedDeleteId] = useState<number | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [highlightLogId, setHighlightLogId] = useState<number | null>(null);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
@@ -97,10 +96,8 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
     5000,
   );
 
-  // Stamp the board's "Cập nhật lúc..." after each successful task fetch.
-  useEffect(() => {
-    if (tasks.data) setUpdatedAt(new Date());
-  }, [tasks.data]);
+  // The board's "Updated hh:mm:ss" stamp comes from tasks.updatedAt, set by
+  // the polling hook's fetch callback (no setState-in-effect here).
 
   const refreshAll = useCallback(() => {
     void tasks.refresh();
@@ -392,7 +389,7 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
             void stats.refresh();
             void workers.refresh();
           }}
-          updatedAt={updatedAt}
+          updatedAt={tasks.updatedAt}
           q={queryInput}
           onQueryChange={setQueryInput}
           status={status}
