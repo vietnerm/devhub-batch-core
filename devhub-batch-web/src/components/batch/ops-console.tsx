@@ -47,7 +47,6 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
   const [newJobOpen, setNewJobOpen] = useState(false);
   const [acting, setActing] = useState(false);
   const [armedDeleteId, setArmedDeleteId] = useState<number | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
 
   // Debounce the search box into the actual query param (300ms).
   useEffect(() => {
@@ -73,10 +72,8 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
     5000,
   );
 
-  // Stamp the board's "Updated hh:mm:ss" after each successful task fetch.
-  useEffect(() => {
-    if (tasks.data) setUpdatedAt(new Date());
-  }, [tasks.data]);
+  // The board's "Updated hh:mm:ss" stamp comes from tasks.updatedAt, set by
+  // the polling hook's fetch callback (no setState-in-effect here).
 
   // WebSocket events → instant refresh of every panel (polling stays as net).
   const refreshAll = useCallback(() => {
@@ -243,7 +240,7 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
         <JobBoard
           tasks={tasks.data?.items ?? []}
           loading={tasks.loading}
-          updatedAt={updatedAt}
+          updatedAt={tasks.updatedAt}
           q={queryInput}
           onQueryChange={setQueryInput}
           status={status}
