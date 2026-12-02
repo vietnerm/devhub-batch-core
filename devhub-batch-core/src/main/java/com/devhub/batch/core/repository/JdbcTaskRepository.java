@@ -7,6 +7,7 @@ import com.devhub.batch.core.repository.map.ScheduledTaskRowMapper;
 import com.devhub.batch.core.repository.map.TaskExecutionLogRowMapper;
 import com.devhub.batch.core.schedule.SchedulePlanner;
 import com.devhub.batch.core.schedule.ScheduleValidator;
+import com.devhub.batch.core.support.SqlDiagnostics;
 import com.devhub.batch.core.support.Times;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -82,6 +83,19 @@ public class JdbcTaskRepository implements TaskRepository {
                 + "AND NEXT_RUN_AT IS NOT NULL AND NEXT_RUN_AT < :before "
                 + "AND (WORKER_ID IS NULL OR WORKER_ID = '') LIMIT :lim",
                 params("before", before, "lim", limit)));
+    }
+
+    @Override
+    public List<ScheduledTask> findPendingManualRuns(int limit) {
+        // One-shot manual requests parked on non-scheduled rows: PAUSED and the
+        // failed states keep their status while waiting for a worker; SCHEDULED
+        // rows are intentionally excluded (dispatched via the regular due loop).
+        return taskMapper.fromRows(db.query(
+                "SELECT * FROM SYS_SCHEDULED_TASKS WHERE LAST_TRIGGER_TYPE = 'MANUAL' "
+                + "AND LAST_TRIGGER_ID IS NOT NULL "
+                + "AND STATUS IN ('PAUSED','ERROR','TIMEOUT','DEAD') "
+                + "ORDER BY LAST_TRIGGER_AT ASC, ID ASC LIMIT :lim",
+                params("lim", limit)));
     }
 
     /* ---------- Mutation ---------- */
@@ -187,9 +201,10 @@ public class JdbcTaskRepository implements TaskRepository {
     @Override
     public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status, Integer attemptCount) {
         // The finished run consumed its run request: clear the trigger stamp so
-        // the board stops flagging the task as a pending/active manual run.
+        // the board stops flagging the task as a pending/active manual run, and
+        // restore-ready state by dropping the one-shot pre-run snapshot too.
         String clearTrigger = "LAST_TRIGGER_ID=NULL, LAST_TRIGGER_TYPE=NULL, LAST_TRIGGER_AT=NULL, "
-                + "LAST_TRIGGERED_BY=NULL, LAST_TRIGGER_PARAMS=NULL";
+                + "LAST_TRIGGERED_BY=NULL, LAST_TRIGGER_PARAMS=NULL, PRE_RUN_STATUS=NULL";
         if (attemptCount != null) {
             String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS=:status, LAST_RUN_AT=:lastRun, NEXT_RUN_AT=:nextRun, "
                     + "ATTEMPT_COUNT=:attemptCount, WORKER_ID=NULL, CLAIMED_AT=NULL, " + clearTrigger + " WHERE ID=:id";
@@ -212,10 +227,19 @@ public class JdbcTaskRepository implements TaskRepository {
     @Override
     public boolean requestManualRun(Long taskId, String runId, LocalDateTime triggerAtUtc,
                                     String triggeredBy, String paramsSnapshot) {
-        String sql = "UPDATE SYS_SCHEDULED_TASKS SET NEXT_RUN_AT=:triggerAt, STATUS='SCHEDULED', "
+        // Single atomic statement = the request is either fully recorded (with
+        // its runId) or rejected — never a half-written state:
+        //  - claimable statuses only: SCHEDULED, PAUSED, ERROR, TIMEOUT, DEAD
+        //  - LAST_TRIGGER_ID IS NULL guards against overwriting a pending or
+        //    active run request (second click loses the race, first runId wins)
+        //  - NEXT_RUN_AT is only pulled forward for SCHEDULED rows; PAUSED and
+        //    failed rows keep their stored plan untouched (one-shot semantics).
+        String sql = "UPDATE SYS_SCHEDULED_TASKS SET "
+                + "NEXT_RUN_AT = CASE WHEN STATUS = 'SCHEDULED' THEN :triggerAt ELSE NEXT_RUN_AT END, "
                 + "LAST_TRIGGER_ID=:runId, LAST_TRIGGER_TYPE='MANUAL', LAST_TRIGGER_AT=:triggerAt, "
                 + "LAST_TRIGGERED_BY=:triggeredBy, LAST_TRIGGER_PARAMS=:params "
-                + "WHERE ID=:id AND STATUS='SCHEDULED'";
+                + "WHERE ID=:id AND STATUS IN ('SCHEDULED','PAUSED','ERROR','TIMEOUT','DEAD') "
+                + "AND LAST_TRIGGER_ID IS NULL";
         try {
             return db.execute(sql, params(
                     "triggerAt", triggerAtUtc,
@@ -224,7 +248,11 @@ public class JdbcTaskRepository implements TaskRepository {
                     "params", paramsSnapshot,
                     "id", taskId)) == 1;
         } catch (FlowSqlException e) {
-            throw new RepositoryException("requestManualRun failed", e);
+            SqlDiagnostics.Diagnostic d = SqlDiagnostics.describe(e);
+            log.error(SqlDiagnostics.logFragment("requestManualRun", taskId, runId, d), e);
+            throw new RepositoryException("requestManualRun failed [code=" + d.code()
+                    + ", sqlState=" + d.sqlState() + ", errorCode=" + d.errorCode()
+                    + "]: " + d.rootMessage(), e);
         }
     }
 
@@ -239,9 +267,20 @@ public class JdbcTaskRepository implements TaskRepository {
 
     @Override
     public boolean claimTask(Long taskId, String workerId, LocalDateTime staleClaimBefore) {
-        String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS='RUNNING', WORKER_ID=:worker, CLAIMED_AT=:claimedAt "
-                + "WHERE ID=:id AND STATUS='SCHEDULED' "
-                + "AND (WORKER_ID IS NULL OR WORKER_ID='' OR CLAIMED_AT < :staleBefore)";
+        // Two claim paths, one atomic statement:
+        //  - SCHEDULED rows: regular dispatch (cron due or manual NEXT_RUN_AT bump);
+        //  - PAUSED/ERROR/TIMEOUT/DEAD rows: only with a pending MANUAL run request
+        //    stamp — the one-shot test run. The claimed row's status is saved into
+        //    PRE_RUN_STATUS so TaskJob restores it when the run finishes.
+        // A stale-claim takeover stays limited to SCHEDULED rows (failed-state
+        // rows carry only diagnostic worker ids, never live claims).
+        String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS='RUNNING', WORKER_ID=:worker, CLAIMED_AT=:claimedAt, "
+                + "PRE_RUN_STATUS = CASE WHEN STATUS IN ('PAUSED','ERROR','TIMEOUT','DEAD') THEN STATUS ELSE PRE_RUN_STATUS END "
+                + "WHERE ID=:id AND ("
+                + "(STATUS = 'SCHEDULED' AND (WORKER_ID IS NULL OR WORKER_ID='' OR CLAIMED_AT < :staleBefore)) "
+                + "OR (STATUS IN ('PAUSED','ERROR','TIMEOUT','DEAD') "
+                + "AND LAST_TRIGGER_TYPE='MANUAL' AND LAST_TRIGGER_ID IS NOT NULL)"
+                + ")";
         try {
             return db.execute(sql, params(
                     "worker", workerId,
@@ -249,7 +288,11 @@ public class JdbcTaskRepository implements TaskRepository {
                     "id", taskId,
                     "staleBefore", staleClaimBefore)) == 1;
         } catch (FlowSqlException e) {
-            throw new RepositoryException("claimTask failed", e);
+            SqlDiagnostics.Diagnostic d = SqlDiagnostics.describe(e);
+            log.error(SqlDiagnostics.logFragment("claimTask", taskId, null, d), e);
+            throw new RepositoryException("claimTask failed [code=" + d.code()
+                    + ", sqlState=" + d.sqlState() + ", errorCode=" + d.errorCode()
+                    + "]: " + d.rootMessage(), e);
         }
     }
 
@@ -268,7 +311,7 @@ public class JdbcTaskRepository implements TaskRepository {
         } else {
             executeUpdate("UPDATE SYS_SCHEDULED_TASKS SET STATUS='TIMEOUT', WORKER_ID=:worker, CLAIMED_AT=NULL, "
                     + "LAST_TRIGGER_ID=NULL, LAST_TRIGGER_TYPE=NULL, LAST_TRIGGER_AT=NULL, LAST_TRIGGERED_BY=NULL, "
-                    + "LAST_TRIGGER_PARAMS=NULL "
+                    + "LAST_TRIGGER_PARAMS=NULL, PRE_RUN_STATUS=NULL "
                     + "WHERE ID=:id AND STATUS='RUNNING'",
                     params("worker", byWorkerId, "id", taskId));
         }

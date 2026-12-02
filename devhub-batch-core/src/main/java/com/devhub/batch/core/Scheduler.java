@@ -130,6 +130,16 @@ public final class Scheduler implements AutoCloseable {
                 if (!inFlight.add(task.getId())) continue;
                 pool.submit(new TaskJob(repo, task.getId(), workerId, this::setCurrentTask, this::clearCurrentTask, retryPolicy));
             }
+            // One-shot manual runs parked on PAUSED/ERROR/TIMEOUT/DEAD rows ride
+            // their trigger stamp instead of NEXT_RUN_AT — dispatch them with
+            // whatever capacity the due queue left over.
+            int remaining = free - due.size();
+            if (remaining > 0) {
+                for (ScheduledTask task : repo.findPendingManualRuns(remaining)) {
+                    if (!inFlight.add(task.getId())) continue;
+                    pool.submit(new TaskJob(repo, task.getId(), workerId, this::setCurrentTask, this::clearCurrentTask, retryPolicy));
+                }
+            }
         } catch (Exception e) {
             log.warn("event=dispatch.failed error={}", e.getMessage());
         }

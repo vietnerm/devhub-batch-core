@@ -39,6 +39,13 @@ public class ScheduledTask {
     private LocalDateTime lastTriggerAt;
     private String lastTriggeredBy;
     private String lastTriggerParams; // effective (masked) parameters of the requested run
+    /**
+     * Status the task had before a one-shot manual run claimed it
+     * (PAUSED/ERROR/TIMEOUT/DEAD). The run restores it when finished — a test
+     * run never silently re-enables the recurring schedule. Null on ordinary
+     * scheduled dispatches.
+     */
+    private String preRunStatus;
 
     public Long getId() { return id; }
     public void setId(Long v) { id = v; }
@@ -102,6 +109,14 @@ public class ScheduledTask {
     public void setLastTriggeredBy(String v) { lastTriggeredBy = v; }
     public String getLastTriggerParams() { return lastTriggerParams; }
     public void setLastTriggerParams(String v) { lastTriggerParams = v; }
+    public String getPreRunStatus() { return preRunStatus; }
+    public void setPreRunStatus(String v) { preRunStatus = v; }
+
+    /** True when this row was claimed for a one-shot manual test run (see preRunStatus). */
+    public boolean isOneShotManualRun() {
+        return "PAUSED".equals(preRunStatus) || "ERROR".equals(preRunStatus)
+                || "TIMEOUT".equals(preRunStatus) || "DEAD".equals(preRunStatus);
+    }
 
     public int effectiveTimeoutSeconds() {
         return timeoutSeconds != null && timeoutSeconds > 0 ? timeoutSeconds : 3600;

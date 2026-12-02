@@ -56,6 +56,7 @@ public interface ScheduledTaskRowMapper {
         t.setLastTriggerAt(RowValues.asLocalDateTime(Rows.get(row, "LAST_TRIGGER_AT")));
         t.setLastTriggeredBy(Rows.str(row, "LAST_TRIGGERED_BY"));
         t.setLastTriggerParams(Rows.str(row, "LAST_TRIGGER_PARAMS"));
+        t.setPreRunStatus(Rows.str(row, "PRE_RUN_STATUS"));
         return t;
     }
 

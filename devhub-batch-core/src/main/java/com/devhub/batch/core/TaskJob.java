@@ -90,6 +90,14 @@ public class TaskJob implements Runnable {
             log.info("event=task.claim_skipped taskId={}", taskId);
             return;
         }
+        // Reload after the claim: the conditional UPDATE captured PRE_RUN_STATUS
+        // (one-shot restore target) and this row is now the authoritative view
+        // of the trigger stamps the run is about to fulfil.
+        task = repo.findById(taskId);
+        if (task == null) {
+            log.warn("event=task.not_found_after_claim taskId={}", taskId);
+            return;
+        }
 
         String batchCode = safeBatchCode(task.getFunctionCode());
         // Run-request correlation captured from the pending trigger stamp (may
@@ -152,7 +160,16 @@ public class TaskJob implements Runnable {
             int maxAttempt = task.getMaxAttempt() != null && task.getMaxAttempt() > 0
                     ? task.getMaxAttempt() : retryPolicy.defaultMaxAttempt();
             Integer newAttempt = null;
-            if (success) {
+            if (task.isOneShotManualRun()) {
+                // One-shot manual test run: restore the exact pre-run state —
+                // PAUSED stays paused, ERROR/TIMEOUT/DEAD keep their diagnostic
+                // state; the recurring schedule is never silently re-enabled.
+                // The stored NEXT_RUN_AT and the retry counter stay untouched.
+                nextStatus = task.getPreRunStatus();
+                nextRun = task.getNextRunAt();
+                log.info("event=task.oneshot_restored taskId={} preStatus={} outcome={} runId={}",
+                        taskId, nextStatus, logStatus, runId);
+            } else if (success) {
                 nextStatus = recurring && nextRun != null ? "SCHEDULED" : "COMPLETED";
                 newAttempt = 0;
             } else if (requeueAfterFailure && nextRun != null) {
