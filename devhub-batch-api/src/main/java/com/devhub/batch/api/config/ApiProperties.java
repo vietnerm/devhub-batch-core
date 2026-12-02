@@ -15,6 +15,12 @@ public class ApiProperties {
     private String jwtSecretHex;
     private long tokenTtlMinutes = 480;
     private List<User> users = new ArrayList<>();
+    /**
+     * Base packages the job catalog scanner walks for Runner subclasses
+     * ("Danh mục Job" page). Jobs are reflection-instantiated, not beans, so
+     * this is a classpath scan — keep it tight to the real job packages.
+     */
+    private List<String> jobScanBasePackages = List.of("com.devhub.batch.api");
 
     public String getJwtSecretHex() { return jwtSecretHex; }
     public void setJwtSecretHex(String v) { this.jwtSecretHex = v; }
@@ -24,6 +30,9 @@ public class ApiProperties {
 
     public List<User> getUsers() { return users; }
     public void setUsers(List<User> v) { this.users = v; }
+
+    public List<String> getJobScanBasePackages() { return jobScanBasePackages; }
+    public void setJobScanBasePackages(List<String> v) { this.jobScanBasePackages = v; }
 
     public static class User {
         private String username;
