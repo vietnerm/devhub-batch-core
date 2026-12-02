@@ -18,3 +18,14 @@ batch:
   # V20260815 migration SQL uses MySQL PREPARE/EXECUTE — on H2 the schema
   # comes from sql/h2-schema.sql instead, so core migration is disabled.
   migrate-on-startup: false
+
+  api:
+    # Demo accounts — chỉ tồn tại trong profile demo. Profile khác lấy mật
+    # khẩu qua biến môi trường hoặc luồng First-run Setup.
+    users:
+      - username: admin
+        password: ${BATCH_API_ADMIN_PASSWORD:admin123}
+        role: ADMIN
+      - username: viewer
+        password: ${BATCH_API_VIEWER_PASSWORD:viewer123}
+        role: VIEWER

@@ -233,3 +233,25 @@ export interface JobCatalogResponse {
   jobCount: number;
   orphanCount: number;
 }
+
+/* --- First-run Setup (/api/setup/*) --- */
+
+/** Response of GET /api/setup/status. */
+export interface SetupStatus {
+  setupRequired: boolean;
+  bootstrapTokenConfigured: boolean;
+  setupLocked: boolean;
+  profile: string;
+}
+
+/** Response of POST /api/setup/db-test (DbProbe.Result). */
+export interface DbTestResult {
+  connectable: boolean;
+  productName: string | null;
+  productVersion: string | null;
+  schemaPresent: boolean;
+  taskCount: number | null;
+  migrationTablePresent: boolean;
+  guidance: string | null;
+  error: string | null;
+}

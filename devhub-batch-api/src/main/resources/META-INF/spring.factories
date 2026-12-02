@@ -1,0 +1,4 @@
+# First-run/production safety gate: runs before any bean is created and fails
+# fast when profile "production" misses required security configuration.
+org.springframework.boot.env.EnvironmentPostProcessor=\
+  com.devhub.batch.api.config.ProductionStartupGuard

@@ -36,17 +36,31 @@ batch:
   worker-app-version: ${WORKER_APP_VERSION:devhub-batch-api-2.0.0}
 
   api:
-    # HMAC key for access tokens: 64 hex chars = 32 bytes. Override via env in production.
+    # HMAC key for access tokens: 64 hex chars = 32 bytes.
+    # Demo profile có giá trị mặc định bên dưới; production STARTUP GUARD sẽ
+    # DỪNG KHỞI ĐỘNG nếu còn dùng giá trị mặc định này (ProductionStartupGuard).
     jwt-secret-hex: ${BATCH_API_JWT_SECRET_HEX:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
     token-ttl-minutes: ${BATCH_API_TOKEN_TTL_MINUTES:480}
-    # Demo accounts. In production set BATCH_API_ADMIN_PASSWORD / BATCH_API_VIEWER_PASSWORD,
-    # or switch to password-hash (BCrypt) entries.
+    # Tài khoản từ cấu hình. KHÔNG còn mật khẩu mặc định ở đây: password rỗng
+    # (không đặt BATCH_API_ADMIN_PASSWORD / BATCH_API_VIEWER_PASSWORD) → user
+    # bị bỏ qua, không ai đăng nhập được → GET /api/setup/status báo
+    # setupRequired=true và console mở luồng First-run Setup.
+    # Demo profile định nghĩa admin/admin123 + viewer/viewer123 riêng trong
+    # application-demo.yml.
     users:
       - username: admin
-        password: ${BATCH_API_ADMIN_PASSWORD:admin123}
+        password: ${BATCH_API_ADMIN_PASSWORD:}
         role: ADMIN
       - username: viewer
-        password: ${BATCH_API_VIEWER_PASSWORD:viewer123}
+        password: ${BATCH_API_VIEWER_PASSWORD:}
         role: VIEWER
   cors:
     allowed-origins: ${BATCH_API_CORS_ORIGINS:*}
+
+  setup:
+    # Mã bootstrap MỘT LẦN mở luồng First-run Setup (POST /api/setup/bootstrap
+    # với header X-Setup-Token). Không đặt biến này → setup bị DISABLED với
+    # thông báo rõ ràng; hoàn tất bootstrap → khóa vĩnh viễn (setup-state.json).
+    token: ${BATCH_SETUP_TOKEN:}
+    # Thư mục lưu trạng thái setup + BCrypt hash của tài khoản tạo qua setup.
+    state-dir: ${BATCH_SETUP_STATE_DIR:./data}
