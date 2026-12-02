@@ -68,29 +68,29 @@ export function buildBoard(tasks: TaskDto[]): FolderNode[] {
   for (const task of tasks) {
     const match = TASK_NAME_RE.exec(task.taskName);
     let site: string;
-    let module: string;
+    let mod: string;
     let system: string;
     let func: string;
     if (match) {
       site = match[1];
-      module = match[2];
+      mod = match[2];
       system = `${match[1]}${match[2]}`;
       func = `${match[1]}${match[2]}_${match[3]}`;
     } else {
       const head = task.taskName.split("_")[0] || "OTHER";
       site = head;
-      module = "GEN";
+      mod = "GEN";
       system = head;
       func = task.taskName;
     }
 
     const siteNode = getOrCreate(root, site, "site", site);
     addCount(siteNode, task.status);
-    const moduleNode = getOrCreate(siteNode, module, "module", `${site}/${module}`);
+    const moduleNode = getOrCreate(siteNode, mod, "module", `${site}/${mod}`);
     addCount(moduleNode, task.status);
-    const systemNode = getOrCreate(moduleNode, system, "system", `${site}/${module}/${system}`);
+    const systemNode = getOrCreate(moduleNode, system, "system", `${site}/${mod}/${system}`);
     addCount(systemNode, task.status);
-    const funcNode = getOrCreate(systemNode, func, "function", `${site}/${module}/${system}/${func}`);
+    const funcNode = getOrCreate(systemNode, func, "function", `${site}/${mod}/${system}/${func}`);
     addCount(funcNode, task.status);
     funcNode.tasks.push(task);
   }
