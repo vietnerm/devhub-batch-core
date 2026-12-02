@@ -18,6 +18,16 @@ export interface TaskDto {
   description: string | null;
   requeueOnFailure: boolean;
   timeoutSeconds: number;
+  attemptCount: number | null;
+  maxAttempt: number | null;
+  /** Task default parameters (JSON object, secrets masked server-side). */
+  parameters: string | null;
+  /** Pending/active run request ("Chạy ngay") correlation. */
+  lastTriggerId: string | null;
+  lastTriggerType: "MANUAL" | "SCHEDULED" | string | null;
+  lastTriggerAt: string | null;
+  lastTriggeredBy: string | null;
+  lastTriggerParams: string | null;
   workerId: string | null;
   claimedAt: string | null;
   lastRunAt: string | null;
@@ -39,17 +49,40 @@ export interface LogDto {
   taskName: string | null;
   workerId: string | null;
   status: string;
+  /** Runner output (Runner log buffer + return message) — not raw stdout/stderr. */
   result: string | null;
   errorMessage: string | null;
   executedAt: string;
   startedAt: string | null;
   finishedAt: string | null;
   durationMs: number | null;
+  /** Correlation id of the "Chạy ngay" request this log fulfils (null = scheduled run). */
+  runId: string | null;
+  triggerType: "MANUAL" | "SCHEDULED" | string | null;
+  /** Effective parameters of this run (masked server-side). */
+  parametersSnapshot: string | null;
 }
 
 export interface TaskDetail {
   task: TaskDto;
   recentLogs: LogDto[];
+}
+
+export interface LogPage {
+  items: LogDto[];
+  total: number;
+  page: number;
+  size: number;
+}
+
+/** Response of POST /api/tasks/{id}/trigger — REQUESTED ≠ started. */
+export interface TriggerResponse {
+  runId: string;
+  taskId: number;
+  taskName: string;
+  status: "REQUESTED" | string;
+  receivedAt: string;
+  message: string;
 }
 
 export interface WorkerDto {
@@ -120,3 +153,15 @@ export interface BatchWsEvent {
   payload: unknown;
   occurredAt: string;
 }
+
+/** Task status values used by the filter dropdown. */
+export const TASK_STATUS_FILTERS = [
+  "SCHEDULED",
+  "RUNNING",
+  "PAUSED",
+  "ERROR",
+  "TIMEOUT",
+  "DEAD",
+  "STOPPED",
+  "COMPLETED",
+] as const;

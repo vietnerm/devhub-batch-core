@@ -104,3 +104,13 @@ export function disconnectBatchEvents(): void {
   }
   setStatus("offline");
 }
+
+/** Manual reconnect (banner button) — bypasses the backoff timer once. */
+export function reconnectNow(): void {
+  if (!currentToken) return;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  open();
+}

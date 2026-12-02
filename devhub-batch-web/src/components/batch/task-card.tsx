@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CalendarClock, Clock, MoreHorizontal, Pause, Play, Trash2, Zap } from "lucide-react";
+import { CalendarClock, Clock, MoreHorizontal, Pause, Pencil, Play, Trash2, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fmtDateTime, fmtRelative } from "@/lib/batch-format";
-import { boardStatusLabel } from "@/lib/board-tree";
+import { MANUAL_RUN_TOKEN, cnChip, statusToken } from "@/lib/status-token";
 import type { TaskDto } from "@/lib/batch-types";
 import {
   DropdownMenu,
@@ -13,43 +13,27 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-const CHIP_CLASSES: Record<string, string> = {
-  SCHEDULED: "border-teal-200 bg-teal-50 text-teal-700",
-  RUNNING: "border-amber-300 bg-amber-50 text-amber-800",
-  PAUSED: "border-stone-300 bg-stone-100 text-stone-600",
-  STOPPED: "border-stone-300 bg-stone-100 text-stone-500",
-  ERROR: "border-red-200 bg-red-50 text-red-700",
-  TIMEOUT: "border-orange-200 bg-orange-50 text-orange-700",
-  DEAD: "border-red-300 bg-red-100 text-red-800",
-  COMPLETED: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  SUCCESS: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  FAILED: "border-red-200 bg-red-50 text-red-700",
-};
+export type TaskAction = "run" | "pause" | "resume" | "delete" | "edit";
 
-export type TaskAction = "run" | "pause" | "resume" | "delete";
-
-export function StatusChip({ status }: { status: string }) {
+/** Unified status chip: Vietnamese label, raw technical value in the tooltip. */
+export function StatusChip({ status, className }: { status: string; className?: string }) {
+  const token = statusToken(status);
   return (
     <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
-        CHIP_CLASSES[status] ?? "border-stone-300 bg-stone-100 text-stone-600",
-      )}
+      title={`${status} — ${token.label}`}
+      className={cn(cnChip(status), className)}
     >
-      {status === "RUNNING" && (
+      {token.pulse && (
         <span className="inline-block h-1.5 w-1.5 rounded-full bg-current animate-pulse" />
       )}
-      {boardStatusLabel(status)}
+      {token.label}
     </span>
   );
 }
 
 /** Small status dot color used in folder summaries. */
 export function statusDotColor(status: string): string {
-  if (status === "COMPLETED" || status === "SUCCESS") return "bg-emerald-500";
-  if (status === "SCHEDULED") return "bg-teal-500";
-  if (status === "RUNNING" || status === "PAUSED") return "bg-amber-500";
-  return "bg-red-500";
+  return statusToken(status).dot;
 }
 
 type TaskCardProps = {
@@ -78,16 +62,19 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
 
   let lifecycle: { label: string; at: string | null; tone: string };
   if (task.status === "ERROR" || task.status === "TIMEOUT" || task.status === "DEAD") {
-    lifecycle = { label: "Last failed", at: task.lastRunAt, tone: "text-red-600" };
+    lifecycle = { label: "Chạy lỗi lúc", at: task.lastRunAt, tone: "text-red-600" };
   } else if (task.status === "COMPLETED") {
-    lifecycle = { label: "Last run", at: task.lastRunAt, tone: "text-emerald-600" };
+    lifecycle = { label: "Hoàn thành lúc", at: task.lastRunAt, tone: "text-emerald-600" };
   } else if (task.status === "RUNNING") {
-    lifecycle = { label: "Started", at: task.lastRunAt, tone: "text-amber-600" };
+    lifecycle = { label: "Bắt đầu lúc", at: task.claimedAt ?? task.lastRunAt, tone: "text-cyan-700" };
+  } else if (task.status === "PAUSED") {
+    lifecycle = { label: "Tạm dừng — lịch không chạy tới khi Tiếp tục", at: task.lastRunAt, tone: "text-stone-500" };
   } else {
-    lifecycle = { label: "Next run", at: task.nextRunAt, tone: "text-sky-600" };
+    lifecycle = { label: "Chạy tới lúc", at: task.nextRunAt, tone: "text-teal-700" };
   }
 
   const actionable = ["SCHEDULED", "PAUSED", "ERROR", "TIMEOUT"].includes(task.status);
+  const manualPending = task.lastTriggerType === "MANUAL" && Boolean(task.lastTriggerId);
 
   return (
     <div
@@ -102,7 +89,18 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
         <span className="rounded-md bg-stone-100 px-1.5 py-0.5 font-mono text-[11px] text-stone-500">
           #{task.id}
         </span>
-        <StatusChip status={task.status} />
+        <span className="flex items-center gap-1.5">
+          {manualPending && (
+            <span
+              title={`Yêu cầu chạy tay lúc ${fmtDateTime(task.lastTriggerAt)} — chờ scheduler/worker`}
+              className={cn(cnChip("REQUESTED"), "px-1.5 py-0")}
+            >
+              {MANUAL_RUN_TOKEN.dot && <span className={cn("inline-block h-1.5 w-1.5 rounded-full", MANUAL_RUN_TOKEN.dot, task.status === "RUNNING" && "animate-pulse")} />}
+              Chạy tay
+            </span>
+          )}
+          <StatusChip status={task.status} />
+        </span>
       </div>
 
       <button
@@ -131,11 +129,14 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
           )}
           <span className="font-mono">{task.cronExpression ?? (task.scheduledTime ? fmtDateTime(task.scheduledTime) : "—")}</span>
         </div>
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          Lần chạy gần nhất: {task.lastRunAt ? fmtRelative(task.lastRunAt) : "chưa từng chạy"}
+        </p>
       </div>
 
       <div className="mt-2.5 flex items-center justify-between border-t border-dashed border-stone-100 pt-2">
         <p className={cn("text-xs font-medium", lifecycle.tone)}>
-          {lifecycle.label} {lifecycle.at ? fmtRelative(lifecycle.at) : "—"}
+          {lifecycle.label} {lifecycle.at && lifecycle.label !== "Tạm dừng — lịch không chạy tới khi Tiếp tục" ? fmtRelative(lifecycle.at) : ""}
         </p>
         <DropdownMenu>
           <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
@@ -147,19 +148,25 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
               <MoreHorizontal className="h-4 w-4" />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-52">
+          <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuItem
               disabled={!isAdmin || !actionable}
               onClick={() => onAction("run", task)}
             >
-              <Zap className="mr-2 h-3.5 w-3.5" /> Chạy ngay
+              <Zap className="mr-2 h-3.5 w-3.5" /> Chạy ngay…
+            </DropdownMenuItem>
+            <DropdownMenuItem disabled={!isAdmin} onClick={() => onAction("edit", task)}>
+              <Pencil className="mr-2 h-3.5 w-3.5" /> Sửa lịch / cấu hình…
             </DropdownMenuItem>
             {task.status === "PAUSED" ? (
               <DropdownMenuItem disabled={!isAdmin} onClick={() => onAction("resume", task)}>
                 <Play className="mr-2 h-3.5 w-3.5" /> Tiếp tục lịch chạy
               </DropdownMenuItem>
             ) : (
-              <DropdownMenuItem disabled={!isAdmin} onClick={() => onAction("pause", task)}>
+              <DropdownMenuItem
+                disabled={!isAdmin || task.status !== "SCHEDULED"}
+                onClick={() => onAction("pause", task)}
+              >
                 <Pause className="mr-2 h-3.5 w-3.5" /> Tạm dừng lịch chạy
               </DropdownMenuItem>
             )}
@@ -191,13 +198,20 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
         ) : null}
         {actionable && (
           <IconAction
-            title={guard("Chạy ngay")}
+            title={guard("Chạy ngay — override tham số lần chạy")}
             disabled={!isAdmin}
             onClick={() => onAction("run", task)}
           >
             <Zap className="h-3.5 w-3.5" />
           </IconAction>
         )}
+        <IconAction
+          title={guard("Sửa lịch / cấu hình")}
+          disabled={!isAdmin}
+          onClick={() => onAction("edit", task)}
+        >
+          <Pencil className="h-3.5 w-3.5" />
+        </IconAction>
         {task.status === "PAUSED" ? (
           <IconAction
             title={guard("Tiếp tục lịch chạy")}
@@ -207,7 +221,7 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
             <Play className="h-3.5 w-3.5" />
           </IconAction>
         ) : (
-          actionable && (
+          task.status === "SCHEDULED" && (
             <IconAction
               title={guard("Tạm dừng lịch chạy")}
               disabled={!isAdmin}

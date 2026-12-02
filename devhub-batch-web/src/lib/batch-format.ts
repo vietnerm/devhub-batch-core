@@ -1,5 +1,6 @@
 import { format, formatDistanceToNowStrict, parseISO } from "date-fns";
 import { vi } from "date-fns/locale";
+import { statusToken } from "./status-token";
 
 /**
  * Server DATETIME columns store UTC wall clock (core Y6 fix — Times.nowUtc).
@@ -26,6 +27,11 @@ export function fmtShortTime(iso: string | null | undefined): string {
   return d ? format(d, "dd/MM HH:mm:ss") : "—";
 }
 
+export function fmtTime(iso: string | null | undefined): string {
+  const d = parseServerTime(iso);
+  return d ? format(d, "HH:mm:ss") : "—";
+}
+
 export function fmtRelative(iso: string | null | undefined): string {
   const d = parseServerTime(iso);
   if (!d) return "—";
@@ -41,30 +47,23 @@ export function fmtDuration(ms: number | null | undefined): string {
   return `${minutes}m ${String(seconds).padStart(2, "0")}s`;
 }
 
-export const TASK_STATUS_VI: Record<string, string> = {
-  SCHEDULED: "Đã lên lịch",
-  RUNNING: "Đang chạy",
-  PAUSED: "Tạm dừng",
-  STOPPED: "Dừng hẳn",
-  ERROR: "Lỗi cấu hình",
-  TIMEOUT: "Quá hạn",
-  COMPLETED: "Hoàn thành",
-};
-
-export const LOG_STATUS_VI: Record<string, string> = {
-  SUCCESS: "Thành công",
-  FAILED: "Thất bại",
-  TIMEOUT: "Quá hạn",
-  COMPLETED: "Hoàn thành",
-};
-
-export const WORKER_STATUS_VI: Record<string, string> = {
-  ONLINE: "Online",
-  STALE: "Mất heartbeat",
-  OFFLINE: "Offline",
-};
-
+/** Vietnamese UI labels come from the unified status tokens. */
 export function statusVi(status: string | null | undefined): string {
-  if (!status) return "—";
-  return TASK_STATUS_VI[status] ?? LOG_STATUS_VI[status] ?? WORKER_STATUS_VI[status] ?? status;
+  return statusToken(status).label;
+}
+
+/** Pretty-print a parameters JSON string (masked server-side); tolerant of bad JSON. */
+export function prettyJson(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+/** Short run id for display: keep the wall-clock prefix + a few hex chars. */
+export function shortRunId(runId: string | null | undefined): string {
+  if (!runId) return "—";
+  return runId.length > 18 ? `${runId.slice(0, 18)}…` : runId;
 }
