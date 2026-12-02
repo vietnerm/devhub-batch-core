@@ -185,4 +185,77 @@ class JdbcTaskRepositoryTest {
         h2.repo().purgeLogsBefore(LocalDateTime.now().minusDays(30));
         assertEquals(5, h2.repo().findLogsByTaskId(id, 100).size());
     }
+
+    @Test
+    void requestManualRunStampsCorrelationAndConsumesIt() {
+        ScheduledTask saved = h2.repo().save(recurringTask("t-manual"));
+        long id = saved.getId();
+        LocalDateTime triggerAt = LocalDateTime.now();
+
+        assertTrue(h2.repo().requestManualRun(id, "R20260816-abc123", triggerAt, "admin", "{\"batchSize\": 10}"));
+        ScheduledTask reloaded = h2.repo().findById(id);
+        assertEquals("R20260816-abc123", reloaded.getLastTriggerId());
+        assertEquals("MANUAL", reloaded.getLastTriggerType());
+        assertEquals("{\"batchSize\": 10}", reloaded.getLastTriggerParams());
+        assertNotNull(reloaded.getLastTriggerAt());
+
+        // A finished run consumes the trigger stamp (updateAfterRun clears it).
+        h2.repo().updateAfterRun(id, triggerAt, triggerAt.plusMinutes(2), "SCHEDULED", 0);
+        ScheduledTask afterRun = h2.repo().findById(id);
+        assertNull(afterRun.getLastTriggerId());
+        assertNull(afterRun.getLastTriggerType());
+        assertNull(afterRun.getLastTriggerParams());
+    }
+
+    @Test
+    void requestManualRunOnlyAcceptsScheduledTasks() {
+        ScheduledTask saved = h2.repo().save(recurringTask("t-manual-paused"));
+        long id = saved.getId();
+        h2.repo().updateStatus(id, "PAUSED");
+        assertFalse(h2.repo().requestManualRun(id, "R-x", LocalDateTime.now(), "admin", null));
+        assertEquals("PAUSED", h2.repo().findById(id).getStatus());
+    }
+
+    @Test
+    void updatePlannedNextRunReachesScheduledAndPausedOnly() {
+        ScheduledTask scheduled = h2.repo().save(recurringTask("t-replan-sched"));
+        ScheduledTask paused = h2.repo().save(recurringTask("t-replan-paused"));
+        h2.repo().updateStatus(paused.getId(), "PAUSED");
+        LocalDateTime planned = LocalDateTime.now().plusHours(3).truncatedTo(java.time.temporal.ChronoUnit.SECONDS);
+
+        h2.repo().updatePlannedNextRun(scheduled.getId(), planned);
+        h2.repo().updatePlannedNextRun(paused.getId(), planned);
+        assertEquals(planned, h2.repo().findById(scheduled.getId()).getNextRunAt());
+        assertEquals(planned, h2.repo().findById(paused.getId()).getNextRunAt());
+
+        // A RUNNING claim must not be re-planned from the outside.
+        ScheduledTask running = h2.repo().save(recurringTask("t-replan-running"));
+        h2.repo().claimTask(running.getId(), "w1", LocalDateTime.now().plusSeconds(3600));
+        h2.repo().updatePlannedNextRun(running.getId(), planned);
+        assertEquals("RUNNING", h2.repo().findById(running.getId()).getStatus());
+    }
+
+    @Test
+    void executionLogKeepsRunCorrelationAndSnapshot() {
+        ScheduledTask saved = h2.repo().save(onceTask("t-runlog"));
+        long id = saved.getId();
+        com.devhub.batch.core.model.TaskExecutionLog entry = new com.devhub.batch.core.model.TaskExecutionLog();
+        entry.setTaskId(id);
+        entry.setWorkerId("w1");
+        entry.setStatus("FAILED");
+        entry.setErrorMessage("boom");
+        entry.setStartedAt(LocalDateTime.now().minusSeconds(2));
+        entry.setFinishedAt(LocalDateTime.now());
+        entry.setDurationMs(2000L);
+        entry.setRunId("R20260816-def456");
+        entry.setTriggerType("MANUAL");
+        entry.setParametersSnapshot("{\"apiKey\": \"***MASKED***\", \"batchSize\": 10}");
+        h2.repo().saveExecutionLog(entry);
+
+        var logs = h2.repo().findLogsByTaskId(id, 1);
+        assertEquals(1, logs.size());
+        assertEquals("R20260816-def456", logs.get(0).getRunId());
+        assertEquals("MANUAL", logs.get(0).getTriggerType());
+        assertEquals("{\"apiKey\": \"***MASKED***\", \"batchSize\": 10}", logs.get(0).getParametersSnapshot());
+    }
 }

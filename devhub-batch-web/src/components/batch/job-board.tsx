@@ -1,9 +1,10 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, FolderTree, Network, X } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderTree, Network, RefreshCw, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { buildBoard, totalTasks, type FolderCounts, type FolderNode } from "@/lib/board-tree";
+import { statusToken } from "@/lib/status-token";
 import type { TaskDto } from "@/lib/batch-types";
 import { Input } from "@/components/ui/input";
 import {
@@ -14,22 +15,26 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { TaskCard, statusDotColor, type TaskAction } from "./task-card";
+import { TaskCard, type TaskAction } from "./task-card";
 
 const STATUS_OPTIONS = [
-  { value: "ALL", label: "All status" },
-  { value: "SCHEDULED", label: "Scheduled" },
-  { value: "RUNNING", label: "Running" },
-  { value: "PAUSED", label: "Paused" },
-  { value: "ERROR", label: "Error" },
-  { value: "TIMEOUT", label: "Timeout" },
-  { value: "DEAD", label: "Dead" },
-  { value: "COMPLETED", label: "Completed" },
+  { value: "ALL", label: "Tất cả trạng thái" },
+  { value: "SCHEDULED", label: statusToken("SCHEDULED").label },
+  { value: "RUNNING", label: statusToken("RUNNING").label },
+  { value: "PAUSED", label: statusToken("PAUSED").label },
+  { value: "ERROR", label: statusToken("ERROR").label },
+  { value: "TIMEOUT", label: statusToken("TIMEOUT").label },
+  { value: "DEAD", label: statusToken("DEAD").label },
+  { value: "STOPPED", label: statusToken("STOPPED").label },
+  { value: "COMPLETED", label: statusToken("COMPLETED").label },
 ];
 
 type JobBoardProps = {
   tasks: TaskDto[];
   loading: boolean;
+  /** Fetch error — shown with a retry button instead of a silent empty board. */
+  error: Error | null;
+  onRetry: () => void;
   updatedAt: Date | null;
   q: string;
   onQueryChange: (q: string) => void;
@@ -42,14 +47,14 @@ type JobBoardProps = {
 };
 
 const KIND_LABEL: Record<FolderNode["kind"], string> = {
-  site: "System path",
-  module: "System path",
-  system: "System path",
-  function: "Function folder",
+  site: "Nhánh site",
+  module: "Nhánh module",
+  system: "Nhánh hệ thống",
+  function: "Nhóm function",
 };
 
 export function JobBoard(props: JobBoardProps) {
-  const { tasks, loading, updatedAt, q, onQueryChange, status, onStatusChange } = props;
+  const { tasks, loading, error, onRetry, updatedAt, q, onQueryChange, status, onStatusChange } = props;
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
   const tree = useMemo(() => buildBoard(tasks), [tasks]);
@@ -73,7 +78,7 @@ export function JobBoard(props: JobBoardProps) {
           <FolderTree className="h-4 w-4 text-sky-600" />
           <h2 className="text-sm font-semibold text-stone-800">Job board</h2>
           <span className="text-xs text-muted-foreground">
-            Updated{" "}
+            Cập nhật lúc{" "}
             {updatedAt ? updatedAt.toLocaleTimeString("vi-VN", { hour12: false }) : "—"}
           </span>
         </div>
@@ -83,12 +88,12 @@ export function JobBoard(props: JobBoardProps) {
             <Input
               value={q}
               onChange={(e) => onQueryChange(e.target.value)}
-              placeholder="Search jobs..."
+              placeholder="Tìm task / function code..."
               className="h-8 w-52 rounded-lg pl-8 text-xs md:w-64"
             />
           </div>
           <Select value={status} onValueChange={onStatusChange}>
-            <SelectTrigger className="h-8 w-32 rounded-lg text-xs">
+            <SelectTrigger className="h-8 w-44 rounded-lg text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -115,7 +120,20 @@ export function JobBoard(props: JobBoardProps) {
       </div>
 
       <div className="p-3">
-        {loading && !tasks.length ? (
+        {error && !tasks.length ? (
+          <div className="flex flex-col items-center gap-2 py-14 text-center">
+            <Network className="h-8 w-8 text-red-300" />
+            <p className="text-sm font-medium text-red-700">Không tải được danh sách task</p>
+            <p className="max-w-md text-xs text-muted-foreground">{error.message}</p>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="mt-1 inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-700 transition hover:bg-stone-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Thử tải lại
+            </button>
+          </div>
+        ) : loading && !tasks.length ? (
           <div className="space-y-3">
             {Array.from({ length: 4 }).map((_, i) => (
               <Skeleton key={i} className="h-24 rounded-xl" />
@@ -124,9 +142,13 @@ export function JobBoard(props: JobBoardProps) {
         ) : count === 0 ? (
           <div className="flex flex-col items-center gap-2 py-14 text-center">
             <Network className="h-8 w-8 text-stone-300" />
-            <p className="text-sm font-medium text-stone-700">Không có task nào khớp bộ lọc</p>
+            <p className="text-sm font-medium text-stone-700">
+              {hasFilter ? "Không có task nào khớp bộ lọc" : "Chưa có task nào"}
+            </p>
             <p className="text-xs text-muted-foreground">
-              Thử xóa bộ lọc hoặc tạo job mới để bắt đầu.
+              {hasFilter
+                ? "Thử xóa bộ lọc hoặc đổi từ khóa tìm kiếm."
+                : "Tạo job mới để bắt đầu — task sẽ xuất hiện trên board sau khi tạo."}
             </p>
           </div>
         ) : (
@@ -174,7 +196,7 @@ function FolderRow({
   depth: number;
   collapsed: Set<string>;
   onToggle: (key: string) => void;
-} & Omit<JobBoardProps, "tasks" | "loading" | "updatedAt" | "q" | "onQueryChange" | "status" | "onStatusChange">) {
+} & Omit<JobBoardProps, "tasks" | "loading" | "error" | "onRetry" | "updatedAt" | "q" | "onQueryChange" | "status" | "onStatusChange">) {
   const isCollapsed = collapsed.has(node.key);
   const childCount = node.tasks.length + totalTasks(node.folders);
 
@@ -239,16 +261,16 @@ function FolderRow({
 }
 
 function FolderDots({ counts }: { counts: FolderCounts }) {
-  const groups: { key: keyof FolderCounts; color: string }[] = [
-    { key: "done", color: "bg-emerald-500" },
-    { key: "scheduled", color: "bg-teal-500" },
-    { key: "active", color: "bg-amber-500" },
-    { key: "failed", color: "bg-red-500" },
+  const groups: { key: keyof FolderCounts; color: string; label: string }[] = [
+    { key: "done", color: "bg-emerald-500", label: "Hoàn thành" },
+    { key: "scheduled", color: "bg-teal-500", label: "Đã lên lịch" },
+    { key: "active", color: "bg-cyan-500", label: "Đang chạy / tạm dừng" },
+    { key: "failed", color: "bg-red-500", label: "Lỗi / quá hạn" },
   ];
   return (
     <>
       {groups.map((g) => (
-        <span key={g.key} className="inline-flex items-center gap-1">
+        <span key={g.key} className="inline-flex items-center gap-1" title={g.label}>
           <span className={cn("inline-block h-1.5 w-1.5 rounded-full", g.color)} />
           <span className="tabular-nums">{counts[g.key]}</span>
         </span>
@@ -256,6 +278,3 @@ function FolderDots({ counts }: { counts: FolderCounts }) {
     </>
   );
 }
-
-// Re-export for potential reuse in other views.
-export { statusDotColor };

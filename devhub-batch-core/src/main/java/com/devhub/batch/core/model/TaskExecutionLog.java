@@ -14,6 +14,9 @@ public class TaskExecutionLog {
     private LocalDateTime startedAt;
     private LocalDateTime finishedAt;
     private Long durationMs;
+    private String runId;             // correlation id of the run request (null for plain scheduled runs)
+    private String triggerType;       // MANUAL | SCHEDULED
+    private String parametersSnapshot; // effective parameters used by this run (masked)
 
     public Long getId() { return id; }
     public void setId(Long v) { id = v; }
@@ -35,4 +38,10 @@ public class TaskExecutionLog {
     public void setFinishedAt(LocalDateTime v) { finishedAt = v; }
     public Long getDurationMs() { return durationMs; }
     public void setDurationMs(Long v) { durationMs = v; }
+    public String getRunId() { return runId; }
+    public void setRunId(String v) { runId = v; }
+    public String getTriggerType() { return triggerType; }
+    public void setTriggerType(String v) { triggerType = v; }
+    public String getParametersSnapshot() { return parametersSnapshot; }
+    public void setParametersSnapshot(String v) { parametersSnapshot = v; }
 }

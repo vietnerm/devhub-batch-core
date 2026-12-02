@@ -31,6 +31,9 @@ public interface TaskExecutionLogRowMapper {
         l.setStartedAt(RowValues.asLocalDateTime(Rows.get(row, "STARTED_AT")));
         l.setFinishedAt(RowValues.asLocalDateTime(Rows.get(row, "FINISHED_AT")));
         l.setDurationMs(Rows.getLong(row, "DURATION_MS", 0));
+        l.setRunId(Rows.str(row, "RUN_ID"));
+        l.setTriggerType(Rows.str(row, "TRIGGER_TYPE"));
+        l.setParametersSnapshot(Rows.str(row, "PARAMETERS_SNAPSHOT"));
         return l;
     }
 

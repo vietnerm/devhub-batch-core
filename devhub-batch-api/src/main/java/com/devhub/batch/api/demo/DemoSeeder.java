@@ -76,7 +76,8 @@ public class DemoSeeder implements ApplicationRunner {
         tasks.add(recurring("ZZA0_1302_Sched_Advocin_Daily", "ZZA0_1302", "Đồng bộ Advocin mỗi ngày",
                 DemoSyncOrdersJob.class, "0 0 4 * * *", "FIRE_NOW", 3,
                 "Đồng bộ danh mục Advocin từ hệ thống nguồn sang kho staging lúc 04:00 sáng.",
-                false, "SCHEDULED"));
+                false, "SCHEDULED",
+                "{\"batchSize\": 500, \"endpoint\": \"https://advocin.example/api/v2\", \"dryRun\": false}"));
         tasks.add(once("ZZA0_1303_Catalog_BR_FullIndex", "ZZA0_1303", "Rebuild full index catalog",
                 DemoHelloJob.class, LocalDateTime.now().minusHours(16),
                 "Rebuild toàn bộ chỉ mục tìm kiếm catalog sau đợt đổi schema phân loại.",
@@ -88,7 +89,8 @@ public class DemoSeeder implements ApplicationRunner {
         tasks.add(recurring("ZZA0_1305_Price_Import_Daily", "ZZA0_1305", "Nhập bảng giá mỗi ngày",
                 DemoSyncOrdersJob.class, "0 15 2 * * *", "FIRE_NOW", 3,
                 "Nhập bảng giá giấy lưới từ luồng quản-hàn; cập nhật hệ thống kê đầu ngày.",
-                false, "SCHEDULED"));
+                false, "SCHEDULED",
+                "{\"batchSize\": 200, \"source\": \"quan-han\", \"apiTokenRef\": \"vault:price-import/token\", \"retryMinutes\": 5}"));
         tasks.add(once("ZZA0_1306_Invoice_Exporter", "ZZA0_1306", "Xuất hóa đơn",
                 DemoHelloJob.class, LocalDateTime.now().minusHours(10),
                 "Xuất lô hóa đơn chờ xử lý sang hệ thống kế toán, đóng gói theo ngày chạy.",
@@ -113,7 +115,8 @@ public class DemoSeeder implements ApplicationRunner {
         tasks.add(recurring("ZZA0_1401_Sched_Insurance_Cron", "ZZA0_1401", "Lịch bảo hiểm tuần tự",
                 DemoSyncOrdersJob.class, "0 0 6 * * MON-FRI", "SKIP_TO_NEXT", 2,
                 "Chạy đối chiếu hồ sơ bảo hiểm các ngày trong tuần — misfire SKIP_TO_NEXT.",
-                false, "SCHEDULED"));
+                false, "SCHEDULED",
+                "{\"branchCodes\": [\"HN1\", \"HCM2\"], \"notificationEmail\": \"ops@devhub.local\"}"));
         tasks.add(once("ZZA0_1401_Catalog_BR_Rebuild", "ZZA0_1401", "Rebuild BR catalog",
                 DemoHelloJob.class, LocalDateTime.now().minusHours(11),
                 "Rebuild chỉ mục BR cho nhánh catalog thương mại sau nâng cấp hệ thống.",
@@ -137,6 +140,13 @@ public class DemoSeeder implements ApplicationRunner {
     private ScheduledTask recurring(String taskName, String functionCode, String functionName,
                                     Class<?> beanClass, String cron, String misfire, int priority,
                                     String description, boolean requeue, String status) {
+        return recurring(taskName, functionCode, functionName, beanClass, cron, misfire, priority,
+                description, requeue, status, null);
+    }
+
+    private ScheduledTask recurring(String taskName, String functionCode, String functionName,
+                                    Class<?> beanClass, String cron, String misfire, int priority,
+                                    String description, boolean requeue, String status, String parameters) {
         ScheduledTask task = new ScheduledTask();
         task.setTaskName(taskName);
         task.setFunctionCode(functionCode);
@@ -151,6 +161,7 @@ public class DemoSeeder implements ApplicationRunner {
         task.setRequeueOnFailure(requeue);
         task.setTimeoutSeconds(60);
         task.setStatus(status);
+        task.setParameters(parameters);
         return task;
     }
 

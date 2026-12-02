@@ -16,16 +16,20 @@ import {
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/batch-api";
 import { useBatchPolling } from "@/hooks/use-batch-polling";
-import { onBatchEvent } from "@/lib/batch-events";
+import { useRunTracking, deriveRunPhase, type RunTrackingState } from "@/hooks/use-run-tracking";
+import { onBatchEvent, reconnectNow } from "@/lib/batch-events";
 import type { SocketStatus } from "@/lib/batch-events";
-import type { StatsSummary, TaskDetail, TaskDto, WorkerDto } from "@/lib/batch-types";
+import type { StatsSummary, TaskDetail, TaskDto, TriggerResponse, WorkerDto } from "@/lib/batch-types";
+import { statusToken } from "@/lib/status-token";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { toast } from "sonner";
 import { JobBoard } from "./job-board";
 import { WorkerMonitor } from "./worker-monitor";
 import { JobInspector } from "./job-inspector";
-import { NewTaskDialog } from "./new-task-dialog";
+import { RunDialog } from "./run-dialog";
+import { TaskFormDialog } from "./task-form-dialog";
 import type { TaskAction } from "./task-card";
 
 type OpsConsoleProps = {
@@ -36,17 +40,37 @@ type OpsConsoleProps = {
 const SOCKET_PILL: Record<SocketStatus, { label: string; className: string }> = {
   connected: { label: "Realtime live", className: "border-emerald-200 bg-emerald-50 text-emerald-700" },
   connecting: { label: "Đang kết nối...", className: "border-amber-200 bg-amber-50 text-amber-700" },
-  offline: { label: "Polling 5s", className: "border-stone-300 bg-stone-100 text-stone-600" },
+  offline: { label: "Đang dự phòng bằng polling", className: "border-stone-300 bg-stone-100 text-stone-600" },
 };
 
+function useIsDesktop() {
+  const [isDesktop, setIsDesktop] = useState(true);
+  useEffect(() => {
+    const query = window.matchMedia("(min-width: 1280px)");
+    const update = () => setIsDesktop(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  return isDesktop;
+}
+
 export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
+  const isDesktop = useIsDesktop();
   const [queryInput, setQueryInput] = useState("");
   const [q, setQ] = useState("");
   const [status, setStatus] = useState("ALL");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [newJobOpen, setNewJobOpen] = useState(false);
+  const [editTaskId, setEditTaskId] = useState<number | null>(null);
+  const [runTaskId, setRunTaskId] = useState<number | null>(null);
   const [acting, setActing] = useState(false);
   const [armedDeleteId, setArmedDeleteId] = useState<number | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [highlightLogId, setHighlightLogId] = useState<number | null>(null);
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
+  const { tracked, beginTracking, stopTracking } = useRunTracking();
+  const runDoneToasted = useRef<string | null>(null);
 
   // Debounce the search box into the actual query param (300ms).
   useEffect(() => {
@@ -75,12 +99,12 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
   // The board's "Updated hh:mm:ss" stamp comes from tasks.updatedAt, set by
   // the polling hook's fetch callback (no setState-in-effect here).
 
-  // WebSocket events → instant refresh of every panel (polling stays as net).
   const refreshAll = useCallback(() => {
     void tasks.refresh();
     void stats.refresh();
     void workers.refresh();
     void detail.refresh();
+    setRefreshTick((t) => t + 1);
   }, [tasks, stats, workers, detail]);
 
   const refreshRef = useRef(refreshAll);
@@ -88,6 +112,7 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
     refreshRef.current = refreshAll;
   }, [refreshAll]);
 
+  // WebSocket events → instant refresh of every panel (polling stays as net).
   useEffect(
     () =>
       onBatchEvent((event) => {
@@ -99,36 +124,85 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
     [selectedId],
   );
 
+  /* --- run-request tracking: phase derived from polling + WS refreshed data --- */
+  const trackedPhase: RunTrackingState | null = useMemo(() => {
+    if (!tracked) return null;
+    const current = detail.data;
+    if (!current || current.task.id !== tracked.taskId) {
+      return { ...tracked, phase: "requested", workerId: null, log: null };
+    }
+    return deriveRunPhase(tracked, current.task, current.recentLogs ?? []);
+  }, [tracked, detail.data]);
+
+  // While a run request is in flight, poll the tracked task faster (2s).
+  const detailInterval = trackedPhase && (trackedPhase.phase === "requested" || trackedPhase.phase === "running") ? 2000 : 5000;
+  useEffect(() => {
+    if (!trackedPhase) return;
+    // One-shot toast when the tracked run reaches a terminal log.
+    if (trackedPhase.phase === "done" && runDoneToasted.current !== trackedPhase.runId) {
+      runDoneToasted.current = trackedPhase.runId;
+      const log = trackedPhase.log!;
+      const token = statusToken(log.status);
+      const failed = log.status !== "SUCCESS";
+      if (failed) {
+        toast.error(`Lần chạy ${token.label} — ${log.errorMessage?.slice(0, 140) ?? "(không có thông báo lỗi)"}`, {
+          description: `Thời lượng ${log.durationMs ?? 0}ms · worker ${log.workerId ?? "—"} · mở inspector để xem log lần chạy này`,
+          duration: 8000,
+        });
+      } else {
+        toast.success(`Lần chạy ${token.label}`, {
+          description: `Thời lượng ${log.durationMs ?? 0}ms · worker ${log.workerId ?? "—"}`,
+        });
+      }
+    }
+  }, [trackedPhase]);
+
   const s = stats.data;
   const statCards = s
     ? [
-        { icon: <LayoutGrid className="h-4 w-4" />, label: "Total jobs", value: Object.values(s.tasksByStatus).reduce((a, b) => a + b, 0), iconBg: "bg-sky-50 text-sky-600", border: "border-l-sky-500" },
-        { icon: <Zap className="h-4 w-4" />, label: "Running now", value: s.runningNow, iconBg: "bg-blue-50 text-blue-600", border: "border-l-blue-500" },
-        { icon: <CheckCircle2 className="h-4 w-4" />, label: "Scheduled", value: s.tasksByStatus["SCHEDULED"] ?? 0, iconBg: "bg-emerald-50 text-emerald-600", border: "border-l-emerald-500" },
-        { icon: <Hourglass className="h-4 w-4" />, label: "Waiting / blocked", value: (s.tasksByStatus["PAUSED"] ?? 0) + (s.tasksByStatus["STOPPED"] ?? 0), iconBg: "bg-amber-50 text-amber-600", border: "border-l-amber-500" },
-        { icon: <AlertTriangle className="h-4 w-4" />, label: "Failed / timeout", value: (s.tasksByStatus["ERROR"] ?? 0) + (s.tasksByStatus["TIMEOUT"] ?? 0) + (s.tasksByStatus["DEAD"] ?? 0), iconBg: "bg-red-50 text-red-600", border: "border-l-red-500" },
-        { icon: <Server className="h-4 w-4" />, label: "Live workers", value: s.workersOnline, iconBg: "bg-violet-50 text-violet-600", border: "border-l-violet-500", chip: s.workersOnline > 0 ? "ONLINE" : undefined },
+        { icon: <LayoutGrid className="h-4 w-4" />, label: "Tổng số job", value: Object.values(s.tasksByStatus).reduce((a, b) => a + b, 0), iconBg: "bg-sky-50 text-sky-600", border: "border-l-sky-500" },
+        { icon: <Zap className="h-4 w-4" />, label: "Đang chạy", value: s.runningNow, iconBg: "bg-cyan-50 text-cyan-600", border: "border-l-cyan-500" },
+        { icon: <CheckCircle2 className="h-4 w-4" />, label: "Đã lên lịch", value: s.tasksByStatus["SCHEDULED"] ?? 0, iconBg: "bg-teal-50 text-teal-600", border: "border-l-teal-500" },
+        { icon: <Hourglass className="h-4 w-4" />, label: "Tạm dừng / chờ xử lý", value: (s.tasksByStatus["PAUSED"] ?? 0) + (s.tasksByStatus["STOPPED"] ?? 0), iconBg: "bg-stone-100 text-stone-600", border: "border-l-stone-400" },
+        { icon: <AlertTriangle className="h-4 w-4" />, label: "Lỗi / quá hạn / DEAD", value: (s.tasksByStatus["ERROR"] ?? 0) + (s.tasksByStatus["TIMEOUT"] ?? 0) + (s.tasksByStatus["DEAD"] ?? 0), iconBg: "bg-red-50 text-red-600", border: "border-l-red-500" },
+        { icon: <Server className="h-4 w-4" />, label: "Worker online", value: s.workersOnline, iconBg: "bg-violet-50 text-violet-600", border: "border-l-violet-500", chip: s.workersOnline > 0 ? "ONLINE" : undefined },
       ]
     : [];
+
+  const selectTask = useCallback(
+    (task: TaskDto) => {
+      setSelectedId(task.id);
+      if (!isDesktop) setMobileInspectorOpen(true);
+    },
+    [isDesktop],
+  );
 
   const runAction = useCallback(
     async (action: TaskAction, task: TaskDto | null) => {
       if (!task) return;
+      // Run/Edit open their own dialogs — the request is only sent on confirm.
+      if (action === "run") {
+        setRunTaskId(task.id);
+        return;
+      }
+      if (action === "edit") {
+        setEditTaskId(task.id);
+        return;
+      }
       setActing(true);
       try {
         if (action === "delete") {
           await api(`/api/tasks/${task.id}`, { method: "DELETE" });
           toast.success(`Đã xóa task ${task.taskName}`);
           if (selectedId === task.id) setSelectedId(null);
-        } else if (action === "run") {
-          await api(`/api/tasks/${task.id}/trigger`, { method: "POST" });
-          toast.success("Đã kích hoạt chạy ngay");
         } else if (action === "pause") {
           await api(`/api/tasks/${task.id}/pause`, { method: "POST" });
-          toast.success("Đã tạm dừng task");
+          toast.success("Đã tạm dừng — lịch không chạy cho tới khi Tiếp tục", {
+            description: "Sửa lịch/cấu hình giờ được cho phép ở trạng thái tạm dừng.",
+          });
         } else {
           await api(`/api/tasks/${task.id}/resume`, { method: "POST" });
-          toast.success("Đã tiếp tục task");
+          toast.success("Đã tiếp tục — scheduler tính lại lần chạy kế tiếp theo lịch hiện tại");
         }
         refreshRef.current();
       } catch (e) {
@@ -141,7 +215,59 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
     [selectedId],
   );
 
+  const onRunAccepted = useCallback(
+    (response: TriggerResponse) => {
+      beginTracking(response);
+      runDoneToasted.current = null;
+      setRunTaskId(null);
+      setSelectedId(response.taskId);
+      setHighlightLogId(null);
+      toast.success("Đã nhận yêu cầu chạy — đang chờ scheduler", {
+        description: `Run ${response.runId} · gửi lúc ${new Date().toLocaleTimeString("vi-VN", { hour12: false })}. Inspector sẽ theo dõi yêu cầu này tới khi có kết quả.`,
+        duration: 6000,
+      });
+      refreshRef.current();
+    },
+    [beginTracking],
+  );
+
+  const openEditTask = editTaskId !== null
+    ? tasks.data?.items.find((t) => t.id === editTaskId)
+      ?? (detail.data?.task.id === editTaskId ? detail.data.task : null)
+    : null;
+  const openRunTask = runTaskId !== null
+    ? tasks.data?.items.find((t) => t.id === runTaskId)
+      ?? (detail.data?.task.id === runTaskId ? detail.data.task : null)
+    : null;
+
   const pill = SOCKET_PILL[socketStatus];
+
+  const inspector = (
+    <JobInspector
+      detail={detail.data}
+      loading={detail.loading}
+      isAdmin={isAdmin}
+      acting={acting}
+      armedDelete={armedDeleteId !== null && armedDeleteId === selectedId}
+      refreshTick={refreshTick}
+      tracked={trackedPhase}
+      highlightLogId={highlightLogId}
+      onClose={() => {
+        setSelectedId(null);
+        setMobileInspectorOpen(false);
+      }}
+      onAction={(action) => {
+        const task = detail.data?.task ?? null;
+        if (action === "delete") setArmedDeleteId(task?.id ?? null);
+        void runAction(action, task);
+      }}
+      onEdit={() => {
+        const task = detail.data?.task ?? null;
+        if (task) setEditTaskId(task.id);
+      }}
+      onDismissTracking={stopTracking}
+    />
+  );
 
   return (
     <div className="mx-auto w-full max-w-[1600px] px-4 py-6 md:px-8">
@@ -178,7 +304,7 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
             className="h-9 gap-2 rounded-xl"
             onClick={() => refreshRef.current()}
           >
-            <RotateCw className="h-3.5 w-3.5" /> Refresh
+            <RotateCw className="h-3.5 w-3.5" /> Làm mới
           </Button>
           <Button
             className="h-9 gap-2 rounded-xl bg-blue-600 hover:bg-blue-700"
@@ -186,10 +312,27 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
             title={isAdmin ? "Tạo job mới" : "Cần quyền ADMIN để thao tác"}
             onClick={() => setNewJobOpen(true)}
           >
-            <Plus className="h-4 w-4" /> New job
+            <Plus className="h-4 w-4" /> Tạo job
           </Button>
         </div>
       </div>
+
+      {/* Realtime fallback banner (only when WS is down; no repeated toasts) */}
+      {socketStatus === "offline" && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-600">
+          <WifiOff className="h-3.5 w-3.5 text-stone-400" />
+          <span>
+            Realtime mất kết nối — dữ liệu vẫn tự cập nhật bằng polling 5s. Sự kiện trạng thái có thể trễ tối đa một chu kỳ.
+          </span>
+          <button
+            type="button"
+            onClick={() => reconnectNow()}
+            className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-2.5 py-1 font-medium text-stone-700 transition hover:bg-stone-100"
+          >
+            <RotateCw className="h-3 w-3" /> Thử kết nối lại
+          </button>
+        </div>
+      )}
 
       {/* Stats bar */}
       <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
@@ -240,6 +383,12 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
         <JobBoard
           tasks={tasks.data?.items ?? []}
           loading={tasks.loading}
+          error={tasks.error}
+          onRetry={() => {
+            void tasks.refresh();
+            void stats.refresh();
+            void workers.refresh();
+          }}
           updatedAt={tasks.updatedAt}
           q={queryInput}
           onQueryChange={setQueryInput}
@@ -247,37 +396,87 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
           onStatusChange={setStatus}
           isAdmin={isAdmin}
           selectedId={selectedId}
-          onSelect={(task) => setSelectedId(task.id)}
+          onSelect={selectTask}
           onAction={(action, task) => {
             if (action === "delete") setArmedDeleteId(task.id);
             void runAction(action, task);
           }}
         />
 
-        <div className="space-y-4 xl:sticky xl:top-20 xl:max-h-[calc(100vh-6rem)] xl:self-start xl:overflow-y-auto xl:pr-1">
+        <div className="hidden xl:block xl:sticky xl:top-20 xl:max-h-[calc(100vh-6rem)] xl:self-start xl:space-y-4 xl:overflow-y-auto xl:pr-1">
           <WorkerMonitor workers={workers.data ?? []} loading={workers.loading} />
-          <JobInspector
-            detail={detail.data}
-            loading={detail.loading}
-            isAdmin={isAdmin}
-            acting={acting}
-            armedDelete={armedDeleteId !== null && armedDeleteId === selectedId}
-            onClose={() => setSelectedId(null)}
-            onAction={(action) => {
-              const task = detail.data?.task ?? null;
-              if (action === "delete") setArmedDeleteId(task?.id ?? null);
-              void runAction(action, task);
-            }}
-          />
+          {inspector}
         </div>
       </div>
 
-      <NewTaskDialog
+      {/* Mobile/tablet: worker summary below the board */}
+      <div className="mt-4 xl:hidden">
+        <WorkerMonitor workers={workers.data ?? []} loading={workers.loading} />
+      </div>
+
+      {/* Mobile/tablet inspector: slide-over panel (keeps the selected task). */}
+      {!isDesktop && (
+        <Sheet
+          open={mobileInspectorOpen && selectedId !== null}
+          onOpenChange={(open) => {
+            setMobileInspectorOpen(open);
+            if (!open) setSelectedId(null);
+          }}
+        >
+          <SheetContent side="right" className="w-full overflow-y-auto p-0 sm:max-w-md">
+            <SheetHeader className="sr-only">
+              <SheetTitle>Job inspector</SheetTitle>
+            </SheetHeader>
+            <div className="p-4">{inspector}</div>
+          </SheetContent>
+        </Sheet>
+      )}
+
+      {/* Create dialog (shared form) */}
+      <TaskFormDialog
         open={newJobOpen}
-        onOpenChange={setNewJobOpen}
-        onCreated={() => refreshRef.current()}
+        onOpenChange={(open) => {
+          setNewJobOpen(open);
+          if (open) setEditTaskId(null);
+        }}
+        task={null}
+        isAdmin={isAdmin}
+        onSaved={() => refreshRef.current()}
+        onPauseTask={async (task) => {
+          await runAction("pause", task);
+        }}
       />
+
+      {/* Edit dialog (shared form, task loaded) */}
+      {openEditTask !== null && (
+        <TaskFormDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setEditTaskId(null);
+          }}
+          task={openEditTask}
+          isAdmin={isAdmin}
+          onSaved={() => {
+            setEditTaskId(null);
+            refreshRef.current();
+          }}
+          onPauseTask={async (task) => {
+            await runAction("pause", task);
+          }}
+        />
+      )}
+
+      {/* Run dialog: defaults + per-run override + effective preview */}
+      {openRunTask !== null && (
+        <RunDialog
+          open
+          task={openRunTask}
+          onOpenChange={(open) => {
+            if (!open) setRunTaskId(null);
+          }}
+          onAccepted={onRunAccepted}
+        />
+      )}
     </div>
   );
 }
-

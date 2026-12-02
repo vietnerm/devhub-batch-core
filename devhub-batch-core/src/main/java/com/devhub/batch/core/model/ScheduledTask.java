@@ -33,6 +33,12 @@ public class ScheduledTask {
     private Integer timeoutSeconds;
     private String workerId;          // claim state
     private LocalDateTime claimedAt;
+    private String parameters;        // default parameters for every scheduled run (JSON object)
+    private String lastTriggerId;     // pending/active run request correlation id
+    private String lastTriggerType;   // MANUAL | SCHEDULED
+    private LocalDateTime lastTriggerAt;
+    private String lastTriggeredBy;
+    private String lastTriggerParams; // effective (masked) parameters of the requested run
 
     public Long getId() { return id; }
     public void setId(Long v) { id = v; }
@@ -84,6 +90,18 @@ public class ScheduledTask {
     public void setWorkerId(String v) { workerId = v; }
     public LocalDateTime getClaimedAt() { return claimedAt; }
     public void setClaimedAt(LocalDateTime v) { claimedAt = v; }
+    public String getParameters() { return parameters; }
+    public void setParameters(String v) { parameters = v; }
+    public String getLastTriggerId() { return lastTriggerId; }
+    public void setLastTriggerId(String v) { lastTriggerId = v; }
+    public String getLastTriggerType() { return lastTriggerType; }
+    public void setLastTriggerType(String v) { lastTriggerType = v; }
+    public LocalDateTime getLastTriggerAt() { return lastTriggerAt; }
+    public void setLastTriggerAt(LocalDateTime v) { lastTriggerAt = v; }
+    public String getLastTriggeredBy() { return lastTriggeredBy; }
+    public void setLastTriggeredBy(String v) { lastTriggeredBy = v; }
+    public String getLastTriggerParams() { return lastTriggerParams; }
+    public void setLastTriggerParams(String v) { lastTriggerParams = v; }
 
     public int effectiveTimeoutSeconds() {
         return timeoutSeconds != null && timeoutSeconds > 0 ? timeoutSeconds : 3600;
@@ -94,6 +112,7 @@ public class ScheduledTask {
                 + ", type='" + scheduleType + "'"
                 + ", status='" + status + "'"
                 + ", nextRunAt=" + nextRunAt
+                + ", lastTriggerId=" + lastTriggerId
                 + ", requeueOnFailure=" + requeueOnFailure + '}';
     }
 }

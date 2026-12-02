@@ -14,7 +14,11 @@ public final class TaskDtos {
             String scheduleType, String cronExpression, LocalDateTime scheduledTime,
             LocalDateTime startAt, LocalDateTime endAt, String timezone, String misfirePolicy,
             String status, Integer priority, String description, boolean requeueOnFailure,
-            Integer timeoutSeconds, String workerId, LocalDateTime claimedAt,
+            Integer timeoutSeconds, Integer attemptCount, Integer maxAttempt,
+            String parameters,
+            String lastTriggerId, String lastTriggerType, LocalDateTime lastTriggerAt,
+            String lastTriggeredBy, String lastTriggerParams,
+            String workerId, LocalDateTime claimedAt,
             LocalDateTime lastRunAt, LocalDateTime nextRunAt, LocalDateTime createdAt, LocalDateTime updatedAt) {
 
         public static TaskDto fromModel(ScheduledTask t) {
@@ -22,7 +26,11 @@ public final class TaskDtos {
                     t.getScheduleType(), t.getCronExpression(), t.getScheduledTime(),
                     t.getStartAt(), t.getEndAt(), t.getTimezone(), t.getMisfirePolicy(),
                     t.getStatus(), t.getPriority(), t.getDescription(), t.isRequeueOnFailure(),
-                    t.getTimeoutSeconds(), t.getWorkerId(), t.getClaimedAt(),
+                    t.getTimeoutSeconds(), t.getAttemptCount(), t.getMaxAttempt(),
+                    t.getParameters(),
+                    t.getLastTriggerId(), t.getLastTriggerType(), t.getLastTriggerAt(),
+                    t.getLastTriggeredBy(), t.getLastTriggerParams(),
+                    t.getWorkerId(), t.getClaimedAt(),
                     t.getLastRunAt(), t.getNextRunAt(), t.getCreatedAt(), t.getUpdatedAt());
         }
 
@@ -38,11 +46,25 @@ public final class TaskDtos {
             String functionCode, String functionName, String taskName, String beanClass,
             String scheduleType, String cronExpression, LocalDateTime scheduledTime,
             LocalDateTime startAt, LocalDateTime endAt, String timezone, String misfirePolicy,
-            Integer priority, String description, Boolean requeueOnFailure, Integer timeoutSeconds) {}
+            Integer priority, String description, Boolean requeueOnFailure, Integer timeoutSeconds,
+            String parameters) {}
 
     public record UpdateTaskRequest(
             String functionCode, String functionName, String taskName, String beanClass,
             String scheduleType, String cronExpression, LocalDateTime scheduledTime,
             LocalDateTime startAt, LocalDateTime endAt, String timezone, String misfirePolicy,
-            Integer priority, String description, Boolean requeueOnFailure, Integer timeoutSeconds) {}
+            Integer priority, String description, Boolean requeueOnFailure, Integer timeoutSeconds,
+            String parameters, Boolean resumeAfterSave) {}
+
+    /** Body of POST /api/tasks/{id}/trigger — per-run parameter override (optional). */
+    public record TriggerTaskRequest(String parameters) {}
+
+    /**
+     * Response of a successful run request. STATUS is REQUESTED: the scheduler
+     * must still claim the task and a worker must run it — see runId on the
+     * execution log / WebSocket events for the actual outcome.
+     */
+    public record TriggerResponse(
+            String runId, Long taskId, String taskName, String status,
+            LocalDateTime receivedAt, String message) {}
 }
