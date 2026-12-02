@@ -1,17 +1,18 @@
 import type { TaskDto } from "./batch-types";
 
 /**
- * Job board tree, parsed from the system task naming convention:
+ * Job board tree, built from the JOB PACKAGE — not the task name.
  *
- *   GOA4_0200_Daily_Document_Reminder
- *   └─ site "GO" → module "A4" → system path "GOA4" → function folder "GOA4_0200"
+ * The backend parses `BEAN_CLASS` once (JobTaxonomy, single rule) and returns
+ * `jobSite / jobSystem / jobFunction` on every TaskDto:
  *
- * Names that do not match the convention fall back into a generic
- * "OTHER" site bucket so foreign tasks (ZZTEST_*, DEMO_*) still render.
+ *   com.devhub.batch.api.demo.DemoHelloJob → site "DEMO" → system "GEN" → function "DemoHelloJob"
+ *   com.devhub.batch.api.AA.A0.AAA0_0100   → site "AA"   → system "A0"  → function "AAA0_0100"
+ *
+ * Foreign classes fall into the "OTHER" site bucket so legacy tasks still
+ * render; the fallbacks below only cover malformed/missing fields.
  */
-export const TASK_NAME_RE = /^([A-Z]{2})([A-Z0-9]{2})_(\d{4})_(.+)$/;
-
-export type FolderKind = "site" | "module" | "system" | "function";
+export type FolderKind = "site" | "system" | "function";
 
 export interface FolderCounts {
   done: number;
@@ -46,14 +47,13 @@ function emptyFolder(key: string, label: string, kind: FolderKind): FolderNode {
   return { key, label, kind, folders: [], tasks: [], counts: { done: 0, scheduled: 0, active: 0, failed: 0 } };
 }
 
-function getOrCreate(parent: FolderNode, label: string, kind: FolderKind, depthKeys: string): FolderNode {
+function getOrCreate(parent: FolderNode, label: string, kind: FolderKind): FolderNode {
   const key = `${parent.key}/${label}`;
   let found = parent.folders.find((f) => f.label === label);
   if (!found) {
     found = emptyFolder(key, label, kind);
     parent.folders.push(found);
   }
-  void depthKeys;
   return found;
 }
 
@@ -61,36 +61,33 @@ function addCount(node: FolderNode, status: string): void {
   node.counts[countBucket(status)] += 1;
 }
 
-/** Build the full site → module → system → function folder tree. */
+/** Class simple name — only used when the server-side function field is missing. */
+function simpleClassName(beanClass: string | null): string | null {
+  if (!beanClass) return null;
+  const idx = beanClass.lastIndexOf(".");
+  return idx >= 0 ? beanClass.slice(idx + 1) : beanClass;
+}
+
+function branchOf(task: TaskDto): { site: string; system: string; func: string } {
+  const site = task.jobSite?.trim() || "OTHER";
+  const system = task.jobSystem?.trim() || "GEN";
+  const func =
+    task.jobFunction?.trim() || simpleClassName(task.beanClass) || task.taskName;
+  return { site, system, func };
+}
+
+/** Build the site → system → function folder tree from the job packages. */
 export function buildBoard(tasks: TaskDto[]): FolderNode[] {
   const root: FolderNode = emptyFolder("", "root", "site");
 
   for (const task of tasks) {
-    const match = TASK_NAME_RE.exec(task.taskName);
-    let site: string;
-    let mod: string;
-    let system: string;
-    let func: string;
-    if (match) {
-      site = match[1];
-      mod = match[2];
-      system = `${match[1]}${match[2]}`;
-      func = `${match[1]}${match[2]}_${match[3]}`;
-    } else {
-      const head = task.taskName.split("_")[0] || "OTHER";
-      site = head;
-      mod = "GEN";
-      system = head;
-      func = task.taskName;
-    }
+    const { site, system, func } = branchOf(task);
 
-    const siteNode = getOrCreate(root, site, "site", site);
+    const siteNode = getOrCreate(root, site, "site");
     addCount(siteNode, task.status);
-    const moduleNode = getOrCreate(siteNode, mod, "module", `${site}/${mod}`);
-    addCount(moduleNode, task.status);
-    const systemNode = getOrCreate(moduleNode, system, "system", `${site}/${mod}/${system}`);
+    const systemNode = getOrCreate(siteNode, system, "system");
     addCount(systemNode, task.status);
-    const funcNode = getOrCreate(systemNode, func, "function", `${site}/${mod}/${system}/${func}`);
+    const funcNode = getOrCreate(systemNode, func, "function");
     addCount(funcNode, task.status);
     funcNode.tasks.push(task);
   }

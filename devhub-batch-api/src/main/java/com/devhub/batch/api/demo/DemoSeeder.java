@@ -10,6 +10,22 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
+import com.devhub.batch.api.demo.DemoHelloJob;
+import com.devhub.batch.api.GO.A4.GOA4_0200.DemoDocReminderJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1301.DemoCatalogCleanupJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1302.DemoOrderSyncJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1303.DemoFullIndexJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1304.DemoFullLoadJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1305.DemoPriceImportJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1306.DemoInvoiceExporterJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1307.DemoPartnerReconcileJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1308.DemoSupplierFeedJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1309.DemoDocumentArchiveJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1401.DemoCatalogPurgeJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1401.DemoCatalogRebuildJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1401.DemoInsuranceJob;
+import com.devhub.batch.api.ZZ.A0.ZZA0_1401.DemoSundayCleanupJob;
+
 import vn.io.devhub.flowsql.DataSet;
 
 import java.time.LocalDateTime;
@@ -20,16 +36,20 @@ import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 
 /**
- * Demo profile seeder (H2) mirroring the production task naming convention
- * so the ops console job board renders the real folder tree:
+ * Demo profile seeder (H2). The ops console job board builds its folder tree
+ * from the JOB PACKAGE (JobTaxonomy), so every seeded task points at a job
+ * class placed in the production package convention
+ * com.devhub.batch.api.<SITE>.<SYSTEM>.<FUNCTION>.*:
  *
- *   GO → A4 → GOA4 → GOA4_0200 (1 task,  Error)
- *   ZZ → A0 → ZZA0 → ZZA0_1300 (9 tasks: 4 COMPLETED, 2 SCHEDULED, 1 ERROR, 1 TIMEOUT, 1 DEAD)
- *   ZZ → A0 → ZZA0 → ZZA0_1401 (4 tasks: 1 COMPLETED, 1 SCHEDULED, 2 ERROR)
+ *   GO → A4 → GOA4_0200 (1 task,  Error)
+ *   ZZ → A0 → ZZA0_13xx (9 tasks: 4 COMPLETED, 3 SCHEDULED, 1 ERROR, 1 TIMEOUT, 1 DEAD)
+ *   ZZ → A0 → ZZA0_1401 (4 tasks: 1 COMPLETED, 1 SCHEDULED, 2 ERROR)
+ *   DEMO site via com.devhub.batch.api.demo.DemoHelloJob (1 welcome task)
  *
- * = 14 tasks (3 Scheduled / 5 Failed-ish buckets / 0 paused), ~600 execution
- * log rows over the last 24h and 4 fake worker rows. The API's own scheduler
- * worker additionally registers itself via the real heartbeat loop.
+ * = 15 tasks (5 COMPLETED / 3 SCHEDULED / 4 ERROR / 1 TIMEOUT / 1 DEAD / +1
+ * welcome COMPLETED), ~600 execution log rows over the last 24h and 4 fake
+ * worker rows. The API's own scheduler worker additionally registers itself
+ * via the real heartbeat loop.
  */
 @Profile("demo")
 @Component
@@ -62,67 +82,73 @@ public class DemoSeeder implements ApplicationRunner {
     private List<ScheduledTask> seedTasks() {
         List<ScheduledTask> tasks = new ArrayList<>();
 
+        // --- DEMO branch: the canonical package example -------------------------
+        tasks.add(once("DEMO_Welcome_Hello", "DEMO_WELCOME", "Demo hello — nhánh site từ package",
+                DemoHelloJob.class, LocalDateTime.now().minusHours(5),
+                "Ví dụ chuẩn package: beanClass com.devhub.batch.api.demo.DemoHelloJob "
+                        + "→ nhánh site DEMO suy trực tiếp từ package.", "COMPLETED"));
+
         // --- GO branch: document reminder that keeps failing -------------------
         tasks.add(recurring("GOA4_0200_Daily_Document_Reminder", "GOA4_0200", "Nhắc tài liệu hằng ngày",
-                DemoFlakeJob.class, "0 30 3 * * *", "FIRE_NOW", 5,
+                DemoDocReminderJob.class, "0 30 3 * * *", "FIRE_NOW", 5,
                 "Cập nhật bảng giá giấy lưới từ luồng quản-hàn và hệ thống kê đầu ngày. "
                         + "Mọi gói gửi đi đều được đối chiếu với hệ thống trước khi phát nhắc cho đơn vị.",
                 true, "ERROR"));
 
         // --- ZZ → A0 → ZZA0_1300 (9 tasks) --------------------------------------
         tasks.add(once("ZZA0_1301_Catalog_Cleanup", "ZZA0_1301", "Dọn dẹp catalog",
-                DemoHealthCheckJob.class, LocalDateTime.now().minusHours(20),
+                DemoCatalogCleanupJob.class, LocalDateTime.now().minusHours(20),
                 "Dọn dẹp bản ghi catalog quá hạn giữ theo chính sách retention 30 ngày.", "COMPLETED"));
         tasks.add(recurring("ZZA0_1302_Sched_Advocin_Daily", "ZZA0_1302", "Đồng bộ Advocin mỗi ngày",
-                DemoSyncOrdersJob.class, "0 0 4 * * *", "FIRE_NOW", 3,
+                DemoOrderSyncJob.class, "0 0 4 * * *", "FIRE_NOW", 3,
                 "Đồng bộ danh mục Advocin từ hệ thống nguồn sang kho staging lúc 04:00 sáng.",
                 false, "SCHEDULED",
                 "{\"batchSize\": 500, \"endpoint\": \"https://advocin.example/api/v2\", \"dryRun\": false}"));
         tasks.add(once("ZZA0_1303_Catalog_BR_FullIndex", "ZZA0_1303", "Rebuild full index catalog",
-                DemoHelloJob.class, LocalDateTime.now().minusHours(16),
+                DemoFullIndexJob.class, LocalDateTime.now().minusHours(16),
                 "Rebuild toàn bộ chỉ mục tìm kiếm catalog sau đợt đổi schema phân loại.",
                 "ERROR"));
         tasks.add(once("ZZA0_1304_Catalog_Exec_FullLoad", "ZZA0_1304", "Full load catalog",
-                DemoSyncOrdersJob.class, LocalDateTime.now().minusHours(14),
+                DemoFullLoadJob.class, LocalDateTime.now().minusHours(14),
                 "Nạp đè toàn bộ dữ liệu catalog từ nguồn chính thức — chạy lần lượt theo khối.",
                 "TIMEOUT"));
         tasks.add(recurring("ZZA0_1305_Price_Import_Daily", "ZZA0_1305", "Nhập bảng giá mỗi ngày",
-                DemoSyncOrdersJob.class, "0 15 2 * * *", "FIRE_NOW", 3,
+                DemoPriceImportJob.class, "0 15 2 * * *", "FIRE_NOW", 3,
                 "Nhập bảng giá giấy lưới từ luồng quản-hàn; cập nhật hệ thống kê đầu ngày.",
                 false, "SCHEDULED",
                 "{\"batchSize\": 200, \"source\": \"quan-han\", \"apiTokenRef\": \"vault:price-import/token\", \"retryMinutes\": 5}"));
         tasks.add(once("ZZA0_1306_Invoice_Exporter", "ZZA0_1306", "Xuất hóa đơn",
-                DemoHelloJob.class, LocalDateTime.now().minusHours(10),
+                DemoInvoiceExporterJob.class, LocalDateTime.now().minusHours(10),
                 "Xuất lô hóa đơn chờ xử lý sang hệ thống kế toán, đóng gói theo ngày chạy.",
                 "COMPLETED"));
         tasks.add(once("ZZA0_1307_Partner_Reconcile", "ZZA0_1307", "Đối soát đối tác",
-                DemoHealthCheckJob.class, LocalDateTime.now().minusHours(8),
+                DemoPartnerReconcileJob.class, LocalDateTime.now().minusHours(8),
                 "Đối soát số dư giao dịch với cổng đối tác cuối ngày, phát sinh biên lai sai lệch.",
                 "COMPLETED"));
         tasks.add(recurring("ZZA0_1308_Supplier_Feed_Dead", "ZZA0_1308", "Nạp feed nhà cung cấp (dead)",
-                DemoSyncOrdersJob.class, "0 40 5 * * *", "FIRE_NOW", 1,
+                DemoSupplierFeedJob.class, "0 40 5 * * *", "FIRE_NOW", 1,
                 "Task hết số lần retry — trạng thái DEAD (chính sách retry mới của core).",
                 true, "DEAD"));
         tasks.add(once("ZZA0_1309_Document_Archive", "ZZA0_1309", "Lưu trữ tài liệu",
-                DemoHealthCheckJob.class, LocalDateTime.now().minusHours(6),
+                DemoDocumentArchiveJob.class, LocalDateTime.now().minusHours(6),
                 "Đóng gói và lưu trữ tài liệu đã xử lý xuống kho lạnh theo tháng.", "COMPLETED"));
 
         // --- ZZ → A0 → ZZA0_1401 (4 tasks) --------------------------------------
         tasks.add(once("ZZA0_1401_Catalog_Cleanup_Sunday", "ZZA0_1401", "Dọn catalog chủ nhật",
-                DemoHelloJob.class, LocalDateTime.now().minusHours(26),
+                DemoSundayCleanupJob.class, LocalDateTime.now().minusHours(26),
                 "Dọn dẹp catalog theo kế hoạch chủ nhật — gộp cùng lịch với bảo trì tuần.",
                 "COMPLETED"));
         tasks.add(recurring("ZZA0_1401_Sched_Insurance_Cron", "ZZA0_1401", "Lịch bảo hiểm tuần tự",
-                DemoSyncOrdersJob.class, "0 0 6 * * MON-FRI", "SKIP_TO_NEXT", 2,
+                DemoInsuranceJob.class, "0 0 6 * * MON-FRI", "SKIP_TO_NEXT", 2,
                 "Chạy đối chiếu hồ sơ bảo hiểm các ngày trong tuần — misfire SKIP_TO_NEXT.",
                 false, "SCHEDULED",
                 "{\"branchCodes\": [\"HN1\", \"HCM2\"], \"notificationEmail\": \"ops@devhub.local\"}"));
         tasks.add(once("ZZA0_1401_Catalog_BR_Rebuild", "ZZA0_1401", "Rebuild BR catalog",
-                DemoHelloJob.class, LocalDateTime.now().minusHours(11),
+                DemoCatalogRebuildJob.class, LocalDateTime.now().minusHours(11),
                 "Rebuild chỉ mục BR cho nhánh catalog thương mại sau nâng cấp hệ thống.",
                 "ERROR"));
         tasks.add(once("ZZA0_1401_Catalog_Exec_Purge", "ZZA0_1401", "Purge catalog exec",
-                DemoFlakeJob.class, LocalDateTime.now().minusHours(9),
+                DemoCatalogPurgeJob.class, LocalDateTime.now().minusHours(9),
                 "Xóa sạch bảng tạm exec catalog sau khi kết thúc kỳ báo cáo tháng.",
                 "ERROR"));
 

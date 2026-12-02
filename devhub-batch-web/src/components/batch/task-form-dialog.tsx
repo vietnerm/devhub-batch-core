@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Loader2, Lock, Pause, Save, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/batch-api";
-import type { CronCheckResponse, TaskDto } from "@/lib/batch-types";
+import type { CronCheckResponse, JobCatalogResponse, JobDescriptor, TaskDto } from "@/lib/batch-types";
+import { jobDefaultsJson, jobFunctionCodeSuggestion } from "@/lib/job-catalog-utils";
 import { statusToken } from "@/lib/status-token";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,14 +39,19 @@ import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { ParamsEditor } from "./params-editor";
 
-const DEMO_BEANS = [
-  "com.devhub.batch.api.demo.DemoHelloJob",
-  "com.devhub.batch.api.demo.DemoSyncOrdersJob",
-  "com.devhub.batch.api.demo.DemoHealthCheckJob",
-  "com.devhub.batch.api.demo.DemoFlakeJob",
-];
-
 const TIMEZONES = ["Asia/Ho_Chi_Minh", "UTC", "Asia/Bangkok", "Asia/Singapore", "Europe/Berlin"];
+
+/**
+ * Prefill từ link "Lên lịch cho job này" (Danh mục Job → /?job=<FQN>):
+ * beanClass bắt buộc, functionCode/functionName/parameters là gợi ý
+ * sinh từ @BatchJob/@BatchParam của job.
+ */
+export type TaskFormPrefill = {
+  beanClass: string;
+  functionCode?: string;
+  functionName?: string;
+  parameters?: string | null;
+};
 
 interface FormState {
   taskName: string;
@@ -87,7 +93,7 @@ const EMPTY_FORM: FormState = {
   taskName: "",
   functionCode: "",
   functionName: "",
-  beanClass: DEMO_BEANS[0],
+  beanClass: "",
   scheduleType: "RECURRING",
   cronExpression: "0 0 3 * * *",
   scheduledTime: "",
@@ -100,11 +106,23 @@ const EMPTY_FORM: FormState = {
   parameters: null,
 };
 
+function formFromPrefill(prefill: TaskFormPrefill): FormState {
+  return {
+    ...EMPTY_FORM,
+    beanClass: prefill.beanClass,
+    functionCode: prefill.functionCode ?? "",
+    functionName: prefill.functionName ?? "",
+    parameters: prefill.parameters ?? null,
+  };
+}
+
 export type TaskFormDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** When null → create mode. */
   task: TaskDto | null;
+  /** Catalog prefill (create mode only) — beanClass + suggested code/params. */
+  prefill?: TaskFormPrefill | null;
   /** Refresh boards/detail after pause/save. */
   onSaved: (resumed: boolean) => void;
   /** ADMIN flag — dialog is only reachable for admins anyway. */
@@ -138,17 +156,33 @@ export function TaskFormDialog(props: TaskFormDialogProps) {
   );
 }
 
-function TaskFormDialogContent({ open, onOpenChange, task, onSaved, isAdmin, onPauseTask }: TaskFormDialogProps) {
+function TaskFormDialogContent({ open, onOpenChange, task, prefill, onSaved, isAdmin, onPauseTask }: TaskFormDialogProps) {
   const isEdit = task !== null;
-  const [form, setForm] = useState<FormState>(() => (task ? formFromTask(task) : EMPTY_FORM));
-  const [initial] = useState<string>(() => JSON.stringify(task ? formFromTask(task) : EMPTY_FORM));
+  const initialForm = () => (task ? formFromTask(task) : prefill ? formFromPrefill(prefill) : EMPTY_FORM);
+  const [form, setForm] = useState<FormState>(initialForm);
+  const [initial] = useState<string>(() => JSON.stringify(initialForm()));
   const [check, setCheck] = useState<CronCheckResponse | null>(null);
   const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirmResume, setConfirmResume] = useState(false);
   const [confirmDrop, setConfirmDrop] = useState(false);
   const [paramsError, setParamsError] = useState<string | null>(null);
+  const [catalogJobs, setCatalogJobs] = useState<JobDescriptor[] | null>(null);
   const forceCloseRef = useRef(false);
+
+  // Danh sách job đã đăng ký (chế độ tạo): chọn thay vì gõ tay FQN.
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void api<JobCatalogResponse>("/api/jobs/catalog")
+      .then((res) => {
+        if (!cancelled) setCatalogJobs(res.items);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
 
   const status = task?.status ?? "SCHEDULED";
   const token = statusToken(status);
@@ -162,6 +196,17 @@ function TaskFormDialogContent({ open, onOpenChange, task, onSaved, isAdmin, onP
 
   function update<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
+  }
+
+  /** Chọn 1 job từ catalog: prefill beanClass + code/name gợi ý + tham số mặc định. */
+  function applyCatalogJob(job: JobDescriptor) {
+    setForm((prev) => ({
+      ...prev,
+      beanClass: job.className,
+      functionCode: jobFunctionCodeSuggestion(job) || prev.functionCode,
+      functionName: job.name !== job.simpleName ? job.name : prev.functionName,
+      parameters: jobDefaultsJson(job) ?? prev.parameters,
+    }));
   }
 
   const runCheck = useCallback(async () => {
@@ -369,18 +414,30 @@ function TaskFormDialogContent({ open, onOpenChange, task, onSaved, isAdmin, onP
                 placeholder="com.devhub.batch.api.demo.DemoHelloJob"
                 className="font-mono text-xs"
               />
-              <div className="flex flex-wrap gap-1">
-                {DEMO_BEANS.map((bean) => (
-                  <button
-                    key={bean}
-                    type="button"
-                    onClick={() => update("beanClass", bean)}
-                    className="rounded-md border border-stone-200 bg-stone-50 px-1.5 py-0.5 font-mono text-[10px] text-stone-500 transition hover:border-sky-300 hover:text-sky-700"
-                  >
-                    {bean.replace("com.devhub.batch.api.demo.", "")}
-                  </button>
-                ))}
-              </div>
+              {!isEdit && catalogJobs && catalogJobs.length > 0 && (
+                <div className="max-h-28 space-y-0.5 overflow-y-auto rounded-lg border border-stone-200 bg-stone-50/60 p-1.5">
+                  {catalogJobs.map((job) => (
+                    <button
+                      key={job.className}
+                      type="button"
+                      onClick={() => applyCatalogJob(job)}
+                      title={`${job.className}${job.description ? " — " + job.description : ""}`}
+                      className={cn(
+                        "flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition hover:bg-white",
+                        form.beanClass === job.className && "bg-white ring-1 ring-sky-300",
+                      )}
+                    >
+                      <span className="shrink-0 font-mono text-[11px] text-stone-700">{job.simpleName}</span>
+                      <span className="truncate text-[10px] text-muted-foreground">
+                        {job.branch.site} / {job.branch.system} / {job.branch.function}
+                      </span>
+                      {job.paramsDeclared && (
+                        <span className="ml-auto shrink-0 text-[10px] text-sky-600">{job.params.length} tham số</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">

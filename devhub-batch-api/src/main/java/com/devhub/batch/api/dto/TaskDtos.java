@@ -1,5 +1,6 @@
 package com.devhub.batch.api.dto;
 
+import com.devhub.batch.api.service.JobTaxonomy;
 import com.devhub.batch.core.model.ScheduledTask;
 
 import java.time.LocalDateTime;
@@ -19,9 +20,12 @@ public final class TaskDtos {
             String lastTriggerId, String lastTriggerType, LocalDateTime lastTriggerAt,
             String lastTriggeredBy, String lastTriggerParams,
             String workerId, LocalDateTime claimedAt,
-            LocalDateTime lastRunAt, LocalDateTime nextRunAt, LocalDateTime createdAt, LocalDateTime updatedAt) {
+            LocalDateTime lastRunAt, LocalDateTime nextRunAt, LocalDateTime createdAt, LocalDateTime updatedAt,
+            /** Job-board branch parsed from BEAN_CLASS by JobTaxonomy (single rule, server-side). */
+            String jobSite, String jobSystem, String jobFunction) {
 
         public static TaskDto fromModel(ScheduledTask t) {
+            JobTaxonomy.JobBranch branch = JobTaxonomy.parse(t.getBeanClass());
             return new TaskDto(t.getId(), t.getFunctionCode(), t.getFunctionName(), t.getTaskName(), t.getBeanClass(),
                     t.getScheduleType(), t.getCronExpression(), t.getScheduledTime(),
                     t.getStartAt(), t.getEndAt(), t.getTimezone(), t.getMisfirePolicy(),
@@ -31,7 +35,8 @@ public final class TaskDtos {
                     t.getLastTriggerId(), t.getLastTriggerType(), t.getLastTriggerAt(),
                     t.getLastTriggeredBy(), t.getLastTriggerParams(),
                     t.getWorkerId(), t.getClaimedAt(),
-                    t.getLastRunAt(), t.getNextRunAt(), t.getCreatedAt(), t.getUpdatedAt());
+                    t.getLastRunAt(), t.getNextRunAt(), t.getCreatedAt(), t.getUpdatedAt(),
+                    branch.site(), branch.system(), branch.function());
         }
 
         // Row (Map<String,Object>) -> TaskDto mapping lives in

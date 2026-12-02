@@ -74,4 +74,11 @@ public class TaskQueryDao {
         }
         return counts;
     }
+
+    /** Job catalog: every task grouped under its BEAN_CLASS (usage + orphan detection). */
+    public List<Map<String, Object>> allWithBeanClass() {
+        return db.query(
+                "SELECT ID, TASK_NAME, STATUS, BEAN_CLASS FROM SYS_SCHEDULED_TASKS ORDER BY ID",
+                DataSet.params());
+    }
 }
