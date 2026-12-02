@@ -46,8 +46,36 @@ public interface TaskRepository {
     void saveLog(Long taskId, String status, String result, String error);
     void saveExecutionLog(Long taskId, String workerId, String status, String result, String error,
                           LocalDateTime startedAt, LocalDateTime finishedAt, long durationMs);
+
+    /**
+     * Rich execution log insert: carries the run correlation id (runId), the
+     * trigger type (MANUAL/SCHEDULED) and the masked effective parameter
+     * snapshot used by this run.
+     */
+    default void saveExecutionLog(TaskExecutionLog log) {
+        saveExecutionLog(log.getTaskId(), log.getWorkerId(), log.getStatus(), log.getResult(),
+                log.getErrorMessage(), log.getStartedAt(), log.getFinishedAt(),
+                log.getDurationMs() == null ? 0L : log.getDurationMs());
+    }
     List<TaskExecutionLog> findLogsByTaskId(Long taskId, int limit);
     void purgeLogsBefore(LocalDateTime before);
+
+    /**
+     * Run-now request (Y5-safe): atomically move NEXT_RUN_AT to the given
+     * instant and stamp the run request correlation (runId, trigger type,
+     * requester, masked effective parameter snapshot). Only succeeds while the
+     * task is SCHEDULED — callers translate a 0-row result into a 409 conflict.
+     */
+    boolean requestManualRun(Long taskId, String runId, LocalDateTime triggerAtUtc,
+                             String triggeredBy, String paramsSnapshot);
+
+    /**
+     * Re-plan NEXT_RUN_AT after a schedule edit while the row is SCHEDULED or
+     * PAUSED (edit lifecycle keeps PAUSED tasks paused, but their stored next
+     * run must follow the new cron/timezone). Never touches RUNNING claims.
+     */
+    void updatePlannedNextRun(Long taskId, LocalDateTime nextRunAtUtc);
+
 
     /** Tasks due for dispatch (SCHEDULED with NEXT_RUN_AT <= dueBefore). */
     List<ScheduledTask> findDueTasks(LocalDateTime dueBefore, int limit);

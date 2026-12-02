@@ -98,10 +98,10 @@ public class JdbcTaskRepository implements TaskRepository {
         String sql = "INSERT INTO SYS_SCHEDULED_TASKS "
                 + "(FUNCTION_CODE,FUNCTION_NAME,TASK_NAME,BEAN_CLASS,SCHEDULE_TYPE,CRON_EXPRESSION,SCHEDULED_TIME,"
                 + "START_AT,END_AT,TIMEZONE,MISFIRE_POLICY,STATUS,PRIORITY,DESCRIPTION,NEXT_RUN_AT,REQUEUE_ON_FAILURE,"
-                + "TIMEOUT_SECONDS,ATTEMPT_COUNT,MAX_ATTEMPT) "
+                + "TIMEOUT_SECONDS,ATTEMPT_COUNT,MAX_ATTEMPT,PARAMETERS) "
                 + "VALUES (:functionCode,:functionName,:taskName,:beanClass,:scheduleType,:cronExpression,:scheduledTime,"
                 + ":startAt,:endAt,:timezone,:misfirePolicy,:status,:priority,:description,:nextRunAt,:requeueOnFailure,"
-                + ":timeoutSeconds,:attemptCount,:maxAttempt)";
+                + ":timeoutSeconds,:attemptCount,:maxAttempt,:parameters)";
         try {
             Object key = db.insert(sql, params(
                     "functionCode", task.getFunctionCode(),
@@ -122,7 +122,8 @@ public class JdbcTaskRepository implements TaskRepository {
                     "requeueOnFailure", task.isRequeueOnFailure(),
                     "timeoutSeconds", task.effectiveTimeoutSeconds(),
                     "attemptCount", 0,
-                    "maxAttempt", task.getMaxAttempt() != null && task.getMaxAttempt() > 0 ? task.getMaxAttempt() : 1));
+                    "maxAttempt", task.getMaxAttempt() != null && task.getMaxAttempt() > 0 ? task.getMaxAttempt() : 1,
+                    "parameters", task.getParameters()));
             task.setNextRunAt(nextRun);
             if (key instanceof Number n) task.setId(n.longValue());
         } catch (FlowSqlException e) {
@@ -138,7 +139,8 @@ public class JdbcTaskRepository implements TaskRepository {
                 + "SCHEDULE_TYPE=:scheduleType,CRON_EXPRESSION=:cronExpression,SCHEDULED_TIME=:scheduledTime,"
                 + "START_AT=:startAt,END_AT=:endAt,TIMEZONE=:timezone,MISFIRE_POLICY=:misfirePolicy,STATUS=:status,"
                 + "PRIORITY=:priority,DESCRIPTION=:description,REQUEUE_ON_FAILURE=:requeueOnFailure,"
-                + "TIMEOUT_SECONDS=:timeoutSeconds,MAX_ATTEMPT=:maxAttempt "
+                + "TIMEOUT_SECONDS=:timeoutSeconds,MAX_ATTEMPT=:maxAttempt,PARAMETERS=:parameters,"
+                + "UPDATED_AT=:updatedAt "
                 + "WHERE ID=:id";
         try {
             db.execute(sql, params(
@@ -159,6 +161,8 @@ public class JdbcTaskRepository implements TaskRepository {
                     "requeueOnFailure", task.isRequeueOnFailure(),
                     "timeoutSeconds", task.effectiveTimeoutSeconds(),
                     "maxAttempt", task.getMaxAttempt() != null && task.getMaxAttempt() > 0 ? task.getMaxAttempt() : 1,
+                    "parameters", task.getParameters(),
+                    "updatedAt", Times.nowUtc(),
                     "id", task.getId()));
         } catch (FlowSqlException e) {
             throw new RepositoryException("Update task failed: " + e.getMessage(), e);
@@ -182,14 +186,18 @@ public class JdbcTaskRepository implements TaskRepository {
 
     @Override
     public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status, Integer attemptCount) {
+        // The finished run consumed its run request: clear the trigger stamp so
+        // the board stops flagging the task as a pending/active manual run.
+        String clearTrigger = "LAST_TRIGGER_ID=NULL, LAST_TRIGGER_TYPE=NULL, LAST_TRIGGER_AT=NULL, "
+                + "LAST_TRIGGERED_BY=NULL, LAST_TRIGGER_PARAMS=NULL";
         if (attemptCount != null) {
             String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS=:status, LAST_RUN_AT=:lastRun, NEXT_RUN_AT=:nextRun, "
-                    + "ATTEMPT_COUNT=:attemptCount, WORKER_ID=NULL, CLAIMED_AT=NULL WHERE ID=:id";
+                    + "ATTEMPT_COUNT=:attemptCount, WORKER_ID=NULL, CLAIMED_AT=NULL, " + clearTrigger + " WHERE ID=:id";
             executeUpdate(sql, params("status", status, "lastRun", lastRun, "nextRun", nextRun,
                     "attemptCount", attemptCount, "id", taskId));
         } else {
             String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS=:status, LAST_RUN_AT=:lastRun, NEXT_RUN_AT=:nextRun, "
-                    + "WORKER_ID=NULL, CLAIMED_AT=NULL WHERE ID=:id";
+                    + "WORKER_ID=NULL, CLAIMED_AT=NULL, " + clearTrigger + " WHERE ID=:id";
             executeUpdate(sql, params("status", status, "lastRun", lastRun, "nextRun", nextRun, "id", taskId));
         }
     }
@@ -199,6 +207,34 @@ public class JdbcTaskRepository implements TaskRepository {
         String sql = "UPDATE SYS_SCHEDULED_TASKS SET NEXT_RUN_AT=:nextRun, STATUS='SCHEDULED' "
                 + "WHERE ID=:id AND STATUS='SCHEDULED'";
         executeUpdate(sql, params("nextRun", nextRunAt, "id", taskId));
+    }
+
+    @Override
+    public boolean requestManualRun(Long taskId, String runId, LocalDateTime triggerAtUtc,
+                                    String triggeredBy, String paramsSnapshot) {
+        String sql = "UPDATE SYS_SCHEDULED_TASKS SET NEXT_RUN_AT=:triggerAt, STATUS='SCHEDULED', "
+                + "LAST_TRIGGER_ID=:runId, LAST_TRIGGER_TYPE='MANUAL', LAST_TRIGGER_AT=:triggerAt, "
+                + "LAST_TRIGGERED_BY=:triggeredBy, LAST_TRIGGER_PARAMS=:params "
+                + "WHERE ID=:id AND STATUS='SCHEDULED'";
+        try {
+            return db.execute(sql, params(
+                    "triggerAt", triggerAtUtc,
+                    "runId", runId,
+                    "triggeredBy", triggeredBy,
+                    "params", paramsSnapshot,
+                    "id", taskId)) == 1;
+        } catch (FlowSqlException e) {
+            throw new RepositoryException("requestManualRun failed", e);
+        }
+    }
+
+    @Override
+    public void updatePlannedNextRun(Long taskId, LocalDateTime nextRunAtUtc) {
+        // Schedule-edit re-plan: valid for SCHEDULED and PAUSED rows only —
+        // a RUNNING claim keeps its planned finish semantics untouched.
+        String sql = "UPDATE SYS_SCHEDULED_TASKS SET NEXT_RUN_AT=:nextRun "
+                + "WHERE ID=:id AND STATUS IN ('SCHEDULED','PAUSED')";
+        executeUpdate(sql, params("nextRun", nextRunAtUtc, "id", taskId));
     }
 
     @Override
@@ -230,7 +266,9 @@ public class JdbcTaskRepository implements TaskRepository {
                     + "NEXT_RUN_AT=:nextRun WHERE ID=:id AND STATUS='RUNNING'",
                     params("nextRun", requeueNextRun, "id", taskId));
         } else {
-            executeUpdate("UPDATE SYS_SCHEDULED_TASKS SET STATUS='TIMEOUT', WORKER_ID=:worker, CLAIMED_AT=NULL "
+            executeUpdate("UPDATE SYS_SCHEDULED_TASKS SET STATUS='TIMEOUT', WORKER_ID=:worker, CLAIMED_AT=NULL, "
+                    + "LAST_TRIGGER_ID=NULL, LAST_TRIGGER_TYPE=NULL, LAST_TRIGGER_AT=NULL, LAST_TRIGGERED_BY=NULL, "
+                    + "LAST_TRIGGER_PARAMS=NULL "
                     + "WHERE ID=:id AND STATUS='RUNNING'",
                     params("worker", byWorkerId, "id", taskId));
         }
@@ -252,20 +290,40 @@ public class JdbcTaskRepository implements TaskRepository {
     @Override
     public void saveExecutionLog(Long taskId, String workerId, String status, String result, String error,
                                  LocalDateTime startedAt, LocalDateTime finishedAt, long durationMs) {
+        TaskExecutionLog log = new TaskExecutionLog();
+        log.setTaskId(taskId);
+        log.setWorkerId(workerId);
+        log.setStatus(status);
+        log.setResult(result);
+        log.setErrorMessage(error);
+        log.setStartedAt(startedAt);
+        log.setFinishedAt(finishedAt);
+        log.setDurationMs(durationMs);
+        saveExecutionLog(log);
+    }
+
+    @Override
+    public void saveExecutionLog(TaskExecutionLog entry) {
+        if (entry.getExecutedAt() == null) entry.setExecutedAt(entry.getFinishedAt() == null ? Times.nowUtc() : entry.getFinishedAt());
         String sql = "INSERT INTO SYS_TASK_EXECUTION_LOGS "
-                + "(TASK_ID,WORKER_ID,STATUS,RESULT,ERROR_MESSAGE,EXECUTED_AT,STARTED_AT,FINISHED_AT,DURATION_MS) "
-                + "VALUES (:taskId,:workerId,:status,:result,:errorMessage,:executedAt,:startedAt,:finishedAt,:durationMs)";
+                + "(TASK_ID,WORKER_ID,STATUS,RESULT,ERROR_MESSAGE,EXECUTED_AT,STARTED_AT,FINISHED_AT,DURATION_MS,"
+                + "RUN_ID,TRIGGER_TYPE,PARAMETERS_SNAPSHOT) "
+                + "VALUES (:taskId,:workerId,:status,:result,:errorMessage,:executedAt,:startedAt,:finishedAt,:durationMs,"
+                + ":runId,:triggerType,:parametersSnapshot)";
         try {
             db.execute(sql, params(
-                    "taskId", taskId,
-                    "workerId", workerId,
-                    "status", status,
-                    "result", result,
-                    "errorMessage", error,
-                    "executedAt", finishedAt == null ? Times.nowUtc() : finishedAt,
-                    "startedAt", startedAt,
-                    "finishedAt", finishedAt,
-                    "durationMs", durationMs));
+                    "taskId", entry.getTaskId(),
+                    "workerId", entry.getWorkerId(),
+                    "status", entry.getStatus(),
+                    "result", entry.getResult(),
+                    "errorMessage", entry.getErrorMessage(),
+                    "executedAt", entry.getExecutedAt(),
+                    "startedAt", entry.getStartedAt(),
+                    "finishedAt", entry.getFinishedAt(),
+                    "durationMs", entry.getDurationMs() == null ? 0L : entry.getDurationMs(),
+                    "runId", entry.getRunId(),
+                    "triggerType", entry.getTriggerType(),
+                    "parametersSnapshot", entry.getParametersSnapshot()));
         } catch (FlowSqlException e) {
             log.error("saveExecutionLog failed: {}", e.getMessage());
         }

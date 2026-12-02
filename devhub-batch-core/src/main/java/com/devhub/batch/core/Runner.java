@@ -27,9 +27,21 @@ public abstract class Runner {
     private int returnCode = 0;
     private String returnMessage;
     private final StringBuilder logBuffer = new StringBuilder();
+    private String parameters;
 
     /** Main batch logic — override in subclasses. */
     public abstract void run() throws Exception;
+
+    /**
+     * Called by TaskJob when the task carries a parameter snapshot (JSON).
+     * Stores the snapshot so subclasses can read it via {@link #getParameters()}
+     * (masked before storage — secrets must be referenced, never inlined).
+     * Delegates to {@link #execute(String)} so existing overrides keep working.
+     */
+    public Runner execute(String taskName, String parametersJson) {
+        this.parameters = parametersJson;
+        return execute(taskName);
+    }
 
     /** Called by TaskJob. Captures the outcome instead of printing stack traces. */
     public Runner execute(String taskName) {
@@ -49,6 +61,8 @@ public abstract class Runner {
     public int getReturnCode() { return returnCode; }
     public String getReturnMessage() { return returnMessage; }
     public String getLog() { return logBuffer.toString(); }
+    /** Effective parameter snapshot (JSON) of this run — null when the task defines no parameters. */
+    public String getParameters() { return parameters; }
 
     /** Helper for subclasses. */
     protected void log(String message) {

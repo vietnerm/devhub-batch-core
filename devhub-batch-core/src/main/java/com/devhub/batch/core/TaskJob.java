@@ -1,6 +1,7 @@
 package com.devhub.batch.core;
 
 import com.devhub.batch.core.model.ScheduledTask;
+import com.devhub.batch.core.model.TaskExecutionLog;
 import com.devhub.batch.core.repository.TaskRepository;
 import com.devhub.batch.core.schedule.SchedulePlanner;
 import com.devhub.batch.core.schedule.ScheduleValidator;
@@ -37,6 +38,9 @@ import java.util.function.Consumer;
  *    the task is dead-lettered as STATUS='DEAD' instead of retrying forever.
  *  - Every clock read is UTC (Times.nowUtc()) so NEXT_RUN_AT / CLAIMED_AT
  *    comparisons are valid across workers in different machine timezones.
+ *  - Run tracking: the pending run request stamp (LAST_TRIGGER_ID/TYPE/PARAMS)
+ *    is captured at load time and written into the execution log, so every
+ *    log row carries the runId of the "Chạy ngay" request it fulfils.
  */
 public class TaskJob implements Runnable {
 
@@ -88,6 +92,11 @@ public class TaskJob implements Runnable {
         }
 
         String batchCode = safeBatchCode(task.getFunctionCode());
+        // Run-request correlation captured from the pending trigger stamp (may
+        // be null -> plain scheduled run). Snapshot parameters feed the runner.
+        String runId = task.getLastTriggerId();
+        String triggerType = task.getLastTriggerType() != null ? task.getLastTriggerType() : "SCHEDULED";
+        String paramsSnapshot = task.getLastTriggerParams() != null ? task.getLastTriggerParams() : task.getParameters();
         LocalDateTime started = Times.nowUtc();
         Span span = tracer.spanBuilder("devhub.batch " + batchCode).setSpanKind(SpanKind.INTERNAL).startSpan();
         MDC.put("devhub.batch.code", batchCode);
@@ -115,7 +124,19 @@ public class TaskJob implements Runnable {
             LocalDateTime finished = Times.nowUtc();
             long duration = Duration.between(started, finished).toMillis();
             String logStatus = success ? "SUCCESS" : "FAILED";
-            repo.saveExecutionLog(taskId, workerId, logStatus, result, error, started, finished, duration);
+            TaskExecutionLog execution = new TaskExecutionLog();
+            execution.setTaskId(taskId);
+            execution.setWorkerId(workerId);
+            execution.setStatus(logStatus);
+            execution.setResult(result);
+            execution.setErrorMessage(error);
+            execution.setStartedAt(started);
+            execution.setFinishedAt(finished);
+            execution.setDurationMs(duration);
+            execution.setRunId(runId);
+            execution.setTriggerType(triggerType);
+            execution.setParametersSnapshot(paramsSnapshot);
+            repo.saveExecutionLog(execution);
 
             boolean recurring = ScheduleValidator.RECURRING.equals(scheduleCheck.scheduleType());
             boolean requeueAfterFailure = !success && recurring && task.isRequeueOnFailure();
@@ -172,17 +193,19 @@ public class TaskJob implements Runnable {
     private Outcome invokeHandler(ScheduledTask task) throws Exception {
         Class<?> clazz = Class.forName(task.getBeanClass().trim());
         Object instance = clazz.getDeclaredConstructor().newInstance();
+        String paramsSnapshot = task.getLastTriggerParams() != null
+                ? task.getLastTriggerParams() : task.getParameters();
         if (instance instanceof Runner runner) {
-            runner.execute(task.getTaskName());
+            runner.execute(task.getTaskName(), paramsSnapshot);
             boolean ok = runner.getReturnCode() == 0;
             return new Outcome(ok, runner.getLog(), runner.getReturnMessage());
         }
         try {
+            clazz.getMethod("execute", String.class, String.class).invoke(instance, task.getTaskName(), paramsSnapshot);
+            return new Outcome(true, "Executed via reflection (execute(String, String))", null);
+        } catch (NoSuchMethodException e) {
             clazz.getMethod("execute", String.class).invoke(instance, task.getTaskName());
             return new Outcome(true, "Executed via reflection (execute(String))", null);
-        } catch (NoSuchMethodException e) {
-            throw new ClassCastException(task.getBeanClass()
-                    + " does not extend Runner and has no execute(String) method");
         }
     }
 
