@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Eye,
   Hourglass,
   LayoutGrid,
   Plus,
@@ -177,6 +178,28 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
     [isDesktop],
   );
 
+  // --- "Task biến mất khỏi board" giải thích -------------------------------
+  // The inspector keeps polling the selected task by id, so a state change is
+  // visible even when the status filter removes the card from the board. Track
+  // the previous status so the banner can say exactly what happened.
+  const selectedTask = useMemo(
+    () =>
+      detail.data?.task ?? tasks.data?.items.find((t) => t.id === selectedId) ?? null,
+    [detail.data, tasks.data, selectedId],
+  );
+  const previousStatusRef = useRef<string | null>(null);
+  const [statusTransition, setStatusTransition] = useState<{ from: string; to: string } | null>(null);
+  useEffect(() => {
+    const current = selectedTask?.status ?? null;
+    const previous = previousStatusRef.current;
+    previousStatusRef.current = current;
+    if (current && previous && current !== previous) {
+      setStatusTransition({ from: previous, to: current });
+    }
+  }, [selectedTask?.status]);
+  const filterHidesSelected =
+    status !== "ALL" && selectedTask != null && selectedTask.status !== status;
+
   const runAction = useCallback(
     async (action: TaskAction, task: TaskDto | null) => {
       if (!task) return;
@@ -200,9 +223,12 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
           toast.success("Đã tạm dừng — lịch không chạy cho tới khi Tiếp tục", {
             description: "Sửa lịch/cấu hình giờ được cho phép ở trạng thái tạm dừng.",
           });
-        } else {
+        } else if (action === "resume") {
           await api(`/api/tasks/${task.id}/resume`, { method: "POST" });
           toast.success("Đã tiếp tục — scheduler tính lại lần chạy kế tiếp theo lịch hiện tại");
+        } else if (action === "reactivate") {
+          await api(`/api/tasks/${task.id}/reactivate`, { method: "POST" });
+          toast.success("Đã kích hoạt lại lịch — task quay về SCHEDULED với lần chạy kế tiếp được tính lại");
         }
         refreshRef.current();
       } catch (e) {
@@ -377,6 +403,30 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
           ))
         )}
       </div>
+
+      {/* Selected task left the current filter — explain, never hide silently */}
+      {filterHidesSelected && selectedTask && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800">
+          <Eye className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+          <span>
+            Task <b>#{selectedTask.id} {selectedTask.taskName}</b>
+            {statusTransition && statusTransition.to === selectedTask.status && (
+              <> đã chuyển từ <b>{statusToken(statusTransition.from).label}</b> sang{' '}</>
+            )}
+            hiện ở trạng thái <b>{statusToken(selectedTask.status).label}</b> ({selectedTask.status})
+            {' '}
+            — không khớp bộ lọc đang chọn (<b>{statusToken(status).label}</b>), nên card không còn xuất hiện trên board.
+            Inspector bên vẫn tiếp tục theo dõi task này.
+          </span>
+          <button
+            type="button"
+            onClick={() => setStatus("ALL")}
+            className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1 font-medium text-amber-800 transition hover:bg-amber-100"
+          >
+            <Eye className="h-3 w-3" /> Bỏ lọc để xem task vừa cập nhật
+          </button>
+        </div>
+      )}
 
       {/* Board + right column */}
       <div className="mt-5 grid gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">

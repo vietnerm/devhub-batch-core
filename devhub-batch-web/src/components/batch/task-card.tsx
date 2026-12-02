@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CalendarClock, Clock, MoreHorizontal, Pause, Pencil, Play, Trash2, Zap } from "lucide-react";
+import { CalendarClock, Clock, MoreHorizontal, Pause, Pencil, Play, RotateCcw, Trash2, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fmtDateTime, fmtRelative } from "@/lib/batch-format";
 import { MANUAL_RUN_TOKEN, cnChip, statusToken } from "@/lib/status-token";
@@ -13,7 +13,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
-export type TaskAction = "run" | "pause" | "resume" | "delete" | "edit";
+export type TaskAction = "run" | "pause" | "resume" | "reactivate" | "delete" | "edit";
+
+/** Statuses whose tasks can carry a manual run request (mirrors backend policy). */
+export const RUNNABLE_STATUSES = ["SCHEDULED", "PAUSED", "ERROR", "TIMEOUT", "DEAD"];
 
 /** Unified status chip: Vietnamese label, raw technical value in the tooltip. */
 export function StatusChip({ status, className }: { status: string; className?: string }) {
@@ -73,7 +76,7 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
     lifecycle = { label: "Chạy tới lúc", at: task.nextRunAt, tone: "text-teal-700" };
   }
 
-  const actionable = ["SCHEDULED", "PAUSED", "ERROR", "TIMEOUT"].includes(task.status);
+  const actionable = RUNNABLE_STATUSES.includes(task.status);
   const manualPending = task.lastTriggerType === "MANUAL" && Boolean(task.lastTriggerId);
 
   return (
@@ -150,7 +153,7 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuItem
-              disabled={!isAdmin || !actionable}
+              disabled={!isAdmin || !actionable || Boolean(task.lastTriggerId)}
               onClick={() => onAction("run", task)}
             >
               <Zap className="mr-2 h-3.5 w-3.5" /> Chạy ngay…
@@ -168,6 +171,14 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
                 onClick={() => onAction("pause", task)}
               >
                 <Pause className="mr-2 h-3.5 w-3.5" /> Tạm dừng lịch chạy
+              </DropdownMenuItem>
+            )}
+            {(task.status === "ERROR" || task.status === "TIMEOUT" || task.status === "DEAD") && (
+              <DropdownMenuItem
+                disabled={!isAdmin}
+                onClick={() => onAction("reactivate", task)}
+              >
+                <RotateCcw className="mr-2 h-3.5 w-3.5" /> Kích hoạt lại lịch (về SCHEDULED)
               </DropdownMenuItem>
             )}
             <DropdownMenuItem
@@ -198,12 +209,24 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
         ) : null}
         {actionable && (
           <IconAction
-            title={guard("Chạy ngay — override tham số lần chạy")}
-            disabled={!isAdmin}
+            title={
+              task.lastTriggerId
+                ? `Đã có yêu cầu chạy đang chờ (runId ${task.lastTriggerId}) — không ghi đè`
+                : guard("Chạy ngay — override tham số lần chạy")
+            }
+            disabled={!isAdmin || Boolean(task.lastTriggerId)}
             onClick={() => onAction("run", task)}
           >
             <Zap className="h-3.5 w-3.5" />
           </IconAction>
+        )}
+        {task.status === "RUNNING" && (
+          <span
+            title="Task đang chạy — không thể chạy trùng; đợi lần chạy kết thúc"
+            className="inline-flex cursor-not-allowed items-center rounded-lg border border-cyan-200 bg-cyan-50 p-1.5 text-cyan-600 opacity-70"
+          >
+            <Zap className="h-3.5 w-3.5" />
+          </span>
         )}
         <IconAction
           title={guard("Sửa lịch / cấu hình")}

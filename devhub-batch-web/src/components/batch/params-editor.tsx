@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Braces, Plus, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
@@ -108,16 +108,15 @@ export function ParamsEditor({ value, onChange, emptyHint, compact }: ParamsEdit
     }
   }
 
-  // Sync from outside (form reset / task load).
+  // Sync from outside (form reset / task load) — adjust-state-during-render,
+  // the documented React pattern for derived resets (no cascading effect).
   const [lastValue, setLastValue] = useState(value);
-  useEffect(() => {
-    if (value !== lastValue) {
-      setLastValue(value);
-      setRows(rowsFromJson(value));
-      setRaw(value ? JSON.stringify(JSON.parse(pretty(value)), null, 2) : "");
-      setError(null);
-    }
-  }, [value, lastValue]);
+  if (value !== lastValue) {
+    setLastValue(value);
+    setRows(rowsFromJson(value));
+    setRaw(value ? JSON.stringify(JSON.parse(pretty(value)), null, 2) : "");
+    setError(null);
+  }
 
   function emit(nextRows: ParamRow[]) {
     setRows(nextRows);

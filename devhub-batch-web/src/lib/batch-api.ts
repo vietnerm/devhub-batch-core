@@ -16,9 +16,12 @@ const AUTH_KEY = "devhub-batch.auth";
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Stable backend classification (DB_SCHEMA_MISMATCH, TASK_STATE_CONFLICT, RUN_REQUEST_PENDING, ...). */
+  code: string | null;
+  constructor(status: number, message: string, code: string | null = null) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -98,13 +101,15 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     let message = `HTTP ${res.status}`;
+    let code: string | null = null;
     try {
-      const body = (await res.json()) as { message?: string };
+      const body = (await res.json()) as { message?: string; code?: string };
       if (body?.message) message = body.message;
+      if (body?.code) code = body.code;
     } catch {
       /* keep default message */
     }
-    throw new ApiError(res.status, message);
+    throw new ApiError(res.status, message, code);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
