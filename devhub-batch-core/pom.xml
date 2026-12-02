@@ -65,6 +65,10 @@
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-simple</artifactId>
             <version>2.0.13</version>
+            <!-- provided: keeps the SimpleLoggerFactory OUT of the shaded core jar.
+                 Otherwise it nests into devhub-batch-api.jar and fights Logback for
+                 the SLF4J provider slot at boot. CLI runs use the full classpath. -->
+            <scope>provided</scope>
         </dependency>
 
         <!-- Test -->

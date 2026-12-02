@@ -2,15 +2,15 @@ import { format, formatDistanceToNowStrict, parseISO } from "date-fns";
 import { vi } from "date-fns/locale";
 
 /**
- * Server timestamps are Asia/Ho_Chi_Minh wall clock (LocalDateTime, no zone
- * suffix). Parsing appends +07:00 so relative times stay correct in any
- * browser timezone; display uses the viewer's local time.
+ * Server DATETIME columns store UTC wall clock (core Y6 fix — Times.nowUtc).
+ * Parsing appends Z so relative times stay correct in any browser timezone;
+ * display uses the viewer's local time.
  */
 export function parseServerTime(iso: string | null | undefined): Date | null {
   if (!iso) return null;
   try {
     if (iso.includes("+") || iso.endsWith("Z")) return parseISO(iso);
-    return parseISO(`${iso}+07:00`);
+    return parseISO(`${iso}Z`);
   } catch {
     return null;
   }

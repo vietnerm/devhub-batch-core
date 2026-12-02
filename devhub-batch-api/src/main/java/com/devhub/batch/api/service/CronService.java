@@ -45,7 +45,9 @@ public class CronService {
                 nextRuns.add(ISO.format(request.scheduledTime()));
             } else {
                 ZoneId zone = CronCalculator.zoneOf(tz);
-                LocalDateTime cursor = Times.nowUtc();
+                // nextExecution() expects wall clock in the task zone — convert
+                // the UTC clock first (mirrors SchedulePlanner).
+                LocalDateTime cursor = Times.fromUtc(Times.nowUtc(), zone);
                 for (int i = 0; i < 3; i++) {
                     cursor = CronCalculator.nextExecution(request.cronExpression().trim(), zone, cursor);
                     nextRuns.add(ISO.format(cursor));
