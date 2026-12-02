@@ -10,7 +10,8 @@ devhub-batch/
 ├── devhub-batch-api/    Spring Boot 3 facade: REST + WebSocket, JWT (hex-HMAC),
 │                        read model JDBC, scheduler chạy embedded.
 ├── devhub-batch-web/    Next.js 16 + shadcn/ui Ops Console: dashboard, tasks,
-│                        log viewer realtime, workers, tạo task với cron preview.
+│                        log viewer realtime, workers, tạo task với cron preview,
+│                        Danh mục Job (registry) + link lên lịch.
 ├── scripts/             CI gates (no-Base64 policy CVE-2026-114938).
 └── docker-compose.yml   MySQL 8 + API + Web, một lệnh dựng full stack.
 ```
@@ -31,6 +32,35 @@ Nguyên tắc: **ghi** phải đi qua `TaskRepository` của core (validation cr
 NEXT_RUN_AT planning Y5, claim atomic Y1); API chỉ thêm read model (phân trang,
 thống kê) và KHÔNG BAO GIỜ issue UPDATE riêng vào SYS_ tables.
 
+## Phân nhánh Job theo package + Danh mục Job (registry)
+
+Cây nhánh trên Job Board **load từ package của job** (`SYS_SCHEDULED_TASKS.BEAN_CLASS`),
+không suy luận từ tên task. Quy tắc nằm ở MỘT chỗ — `JobTaxonomy` (api), kết quả trả
+kèm mỗi TaskDto (`jobSite / jobSystem / jobFunction`), web chỉ render:
+
+```
+com.devhub.batch.api.demo.DemoHelloJob        → site DEMO · system GEN   · function DemoHelloJob
+com.devhub.batch.api.AA.A0.AAA0_0100          → site AA   · system A0    · function AAA0_0100
+com.devhub.batch.api.AA.A0.AAA0_0100.JobImpl  → site AA   · system A0    · function AAA0_0100
+com.devhub.batch.api.AA.A0.A1.AAA0_0100.JobImpl → site AA · system A0    · function A1/AAA0_0100
+com.company.legacy.OldJob                     → site OTHER (task vẫn hiển thị)
+```
+
+Trang **Danh mục Job** (`/jobs`, menu trên top bar) là registry quét classpath:
+
+- `JobClassScanner` tìm mọi class `extends Runner` dưới
+  `batch.api.job-scan.base-packages` (mặc định `com.devhub.batch.api`) — job
+  không phải Spring bean nên quét classpath là cách duy nhất;
+- metadata mỗi job khai báo bằng annotation optional trong core:
+  `@BatchJob(name, description)` + `@BatchParam(name, type, required,
+  defaultValue, masked, description)` (repeatable, subclass kế thừa);
+- hiển thị: nhánh site → hệ thống → chức năng, tham số khai báo, các task
+  đang dùng, và **cảnh báo orphan** (task trỏ BEAN_CLASS không còn tồn tại —
+  schedule sẽ fail khi tới hạn);
+- nút **"Lên lịch cho job này"** (ADMIN) link về `/?job=<FQN>`: Job Board mở
+  sẵn form tạo task prefill beanClass + functionCode gợi ý + tham số mặc định
+  từ `@BatchParam`; form cũng cho chọn job từ danh sách thay vì gõ tay FQN.
+
 ## Bảo mật
 
 - Token đăng nhập: `v1.<hex(payload)>.<hex(HMAC-SHA256)>` — hex 100%, đúng chính
@@ -45,7 +75,8 @@ thống kê) và KHÔNG BAO GIỜ issue UPDATE riêng vào SYS_ tables.
 mvn -B -ntp -pl devhub-batch-api -am package -DskipTests
 java -Dslf4j.provider=ch.qos.logback.classic.spi.LogbackServiceProvider \
      -jar devhub-batch-api/target/devhub-batch-api.jar --spring.profiles.active=demo
-# API: http://localhost:8080 — H2 file ./data/batch-demo, seed 13 task + ~600 log
+# API: http://localhost:8080 — H2 file ./data/batch-demo, seed 15 task + ~600 log
+# (nhánh DEMO/GO/ZZ dựng từ package của job class)
 # Tài khoản: admin/admin123, viewer/viewer123
 ```
 
@@ -74,6 +105,8 @@ docker compose up -d --build
 | POST | `/api/tasks/{id}/reactivate` (ERROR/TIMEOUT/DEAD → SCHEDULED, tường minh) | ADMIN |
 | POST | `/api/tasks/{id}/trigger` (body tuỳ chọn `{"parameters": ...}`) → `TriggerResponse{runId,restoreStatus,status=REQUESTED}` | ADMIN |
 | DELETE | `/api/tasks/{id}` | ADMIN |
+| GET | `/api/jobs/catalog` (job registry: class + nhánh package + tham số + task đang dùng + orphan) | authenticated |
+| POST | `/api/jobs/catalog/refresh` (quét lại classpath sau deploy) | ADMIN |
 | GET | `/api/diagnostics/schema` (so khớp cột DB với mã nguồn) | ADMIN |
 | GET | `/api/workers` | authenticated |
 | GET | `/api/stats/summary` · `/api/stats/timeline?hours` · `/api/stats/latest-failure` | authenticated |
