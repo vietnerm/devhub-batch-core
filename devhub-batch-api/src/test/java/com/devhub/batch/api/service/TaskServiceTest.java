@@ -34,6 +34,7 @@ class TaskServiceTest {
         long seq = 0;
         boolean nextRunReplanned;
         String triggerRunId;
+        boolean reactivated;
 
         @Override public List<ScheduledTask> findAll() { return new ArrayList<>(rows.values()); }
         @Override public List<ScheduledTask> findByStatus(String status) { return new ArrayList<>(); }
@@ -71,19 +72,24 @@ class TaskServiceTest {
         @Override public void purgeLogsBefore(LocalDateTime before) { }
         @Override public boolean requestManualRun(Long taskId, String runId, LocalDateTime triggerAtUtc,
                                                   String triggeredBy, String paramsSnapshot) {
+            // Mirrors the SQL contract: one-shot statuses + no pending request.
             ScheduledTask t = rows.get(taskId);
-            if (!"SCHEDULED".equals(t.getStatus())) return false;
+            if (!("SCHEDULED".equals(t.getStatus()) || "PAUSED".equals(t.getStatus())
+                    || "ERROR".equals(t.getStatus()) || "TIMEOUT".equals(t.getStatus())
+                    || "DEAD".equals(t.getStatus()))) return false;
+            if (t.getLastTriggerId() != null) return false;
             t.setLastTriggerId(runId);
             t.setLastTriggerType("MANUAL");
             t.setLastTriggerAt(triggerAtUtc);
             t.setLastTriggeredBy(triggeredBy);
             t.setLastTriggerParams(paramsSnapshot);
-            t.setNextRunAt(triggerAtUtc);
+            if ("SCHEDULED".equals(t.getStatus())) t.setNextRunAt(triggerAtUtc);
             triggerRunId = runId;
             return true;
         }
         @Override public List<ScheduledTask> findDueTasks(LocalDateTime dueBefore, int limit) { return List.of(); }
         @Override public List<ScheduledTask> findOverdueUnclaimed(LocalDateTime before, int limit) { return List.of(); }
+        @Override public List<ScheduledTask> findPendingManualRuns(int limit) { return List.of(); }
         @Override public void heartbeat(WorkerInfo worker, Long currentTaskId, String currentTaskName, String status, String error) { }
         @Override public void markWorkerOffline(String workerId) { }
         @Override public void markStaleWorkers(LocalDateTime heartbeatOlderThan) { }
@@ -166,15 +172,76 @@ class TaskServiceTest {
     }
 
     @Test
-    void triggerRejectsPausedAndRunningWithExplanation() {
-        repo.save(seeded("PAUSED"));
-        ApiException paused = assertThrows(ApiException.class, () -> service.triggerNow(1L, null, "admin"));
-        assertEquals(409, paused.getStatus());
-        assertTrue(paused.getMessage().contains("PAUSED") || paused.getMessage().contains("Tạm dừng"));
-
-        repo.save(seeded("RUNNING"));
+    void triggerRejectsRunningAndTerminalStatesWithExplanation() {
+        repo.save(seeded("SCHEDULED"));
+        repo.rows.get(1L).setStatus("RUNNING");
         ApiException running = assertThrows(ApiException.class, () -> service.triggerNow(1L, null, "admin"));
         assertEquals(409, running.getStatus());
+        assertEquals("TASK_STATE_CONFLICT", running.getCode());
+        assertTrue(running.getMessage().contains("chạy trùng"));
+
+        repo.rows.get(1L).setStatus("STOPPED");
+        ApiException stopped = assertThrows(ApiException.class, () -> service.triggerNow(1L, null, "admin"));
+        assertEquals(409, stopped.getStatus());
+        assertTrue(stopped.getMessage().contains("STOPPED"));
+    }
+
+    @Test
+    void oneShotTriggerAcceptedForPausedAndFailedStatesWithRestoreStatus() {
+        repo.save(seeded("SCHEDULED"));
+        for (String status : List.of("PAUSED", "ERROR", "TIMEOUT", "DEAD")) {
+            ScheduledTask row = repo.rows.get(1L);
+            row.setStatus(status);
+            row.setLastTriggerId(null);
+            row.setLastTriggerType(null);
+            TriggerResponse response = service.triggerNow(1L, null, "admin");
+            assertEquals("REQUESTED", response.status(), status + " must accept a one-shot run");
+            assertEquals(status, response.restoreStatus(), status + " must be restored after the run");
+            assertEquals(status, repo.rows.get(1L).getStatus(), "request must not change the row status");
+            assertTrue(response.message().contains("CHẠY THỬ"), "message must say one-shot test run");
+        }
+    }
+
+    @Test
+    void scheduledTriggerKeepsRestoreStatusNullAndBumpsPlan() {
+        repo.save(seeded("SCHEDULED"));
+        TriggerResponse response = service.triggerNow(1L, null, "admin");
+        assertNull(response.restoreStatus());
+        assertNotNull(repo.rows.get(1L).getNextRunAt());
+    }
+
+    @Test
+    void pendingRequestBlocksSecondTriggerWithoutOverwrite() {
+        repo.save(seeded("ERROR"));
+        service.triggerNow(1L, null, "admin");
+        String firstRunId = repo.triggerRunId;
+
+        ApiException e = assertThrows(ApiException.class, () -> service.triggerNow(1L, null, "admin"));
+        assertEquals(409, e.getStatus());
+        assertEquals("RUN_REQUEST_PENDING", e.getCode());
+        assertEquals(firstRunId, repo.rows.get(1L).getLastTriggerId(), "first request must survive");
+    }
+
+    @Test
+    void reactivateBringsFailedTasksBackToSchedule() {
+        repo.save(seeded("DEAD"));
+        ScheduledTask reactivated = service.reactivate(1L);
+        assertEquals("SCHEDULED", reactivated.getStatus());
+        assertNotNull(reactivated.getNextRunAt(), "NEXT_RUN_AT must be re-planned on reactivate");
+        assertTrue(repo.nextRunReplanned);
+    }
+
+    @Test
+    void reactivateRejectsOtherStates() {
+        repo.save(seeded("SCHEDULED"));
+        ApiException scheduled = assertThrows(ApiException.class, () -> service.reactivate(1L));
+        assertEquals(409, scheduled.getStatus());
+        assertEquals("TASK_STATE_CONFLICT", scheduled.getCode());
+
+        repo.save(seeded("PAUSED"));
+        ApiException paused = assertThrows(ApiException.class, () -> service.reactivate(1L));
+        assertEquals(409, paused.getStatus());
+        assertTrue(paused.getMessage().contains("resume") || paused.getMessage().contains("Tiếp tục"));
     }
 
     @Test

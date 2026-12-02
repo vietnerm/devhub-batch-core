@@ -63,8 +63,12 @@ public final class TaskDtos {
      * Response of a successful run request. STATUS is REQUESTED: the scheduler
      * must still claim the task and a worker must run it — see runId on the
      * execution log / WebSocket events for the actual outcome.
+     *
+     * restoreStatus: for a one-shot test run of a PAUSED/ERROR/TIMEOUT/DEAD
+     * task, the status the row returns to when the run finishes (null for
+     * SCHEDULED tasks — the regular dispatch logic owns their next state).
      */
     public record TriggerResponse(
             String runId, Long taskId, String taskName, String status,
-            LocalDateTime receivedAt, String message) {}
+            LocalDateTime receivedAt, String restoreStatus, String message) {}
 }

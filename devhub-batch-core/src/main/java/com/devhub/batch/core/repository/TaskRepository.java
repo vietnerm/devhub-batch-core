@@ -31,8 +31,15 @@ public interface TaskRepository {
 
     /**
      * Atomic claim: exactly one concurrent caller wins. A claim is allowed when
-     * the task is SCHEDULED and either unclaimed or its claim is stale
-     * (CLAIMED_AT older than staleClaimBefore).
+     * the row is claimable and either unclaimed or its claim is stale
+     * (CLAIMED_AT older than staleClaimBefore, SCHEDULED rows only):
+     * <ul>
+     *   <li>SCHEDULED — the regular dispatch path (due cron / manual bump);</li>
+     *   <li>PAUSED / ERROR / TIMEOUT / DEAD — only while carrying a pending
+     *       MANUAL run request stamp (one-shot test run); the row's current
+     *       status is preserved into PRE_RUN_STATUS so the run can restore it.</li>
+     * </ul>
+     * A RUNNING row is never claimable — concurrent runs are impossible.
      */
     boolean claimTask(Long taskId, String workerId, LocalDateTime staleClaimBefore);
     void clearTaskClaim(Long taskId);
@@ -61,10 +68,20 @@ public interface TaskRepository {
     void purgeLogsBefore(LocalDateTime before);
 
     /**
-     * Run-now request (Y5-safe): atomically move NEXT_RUN_AT to the given
-     * instant and stamp the run request correlation (runId, trigger type,
-     * requester, masked effective parameter snapshot). Only succeeds while the
-     * task is SCHEDULED — callers translate a 0-row result into a 409 conflict.
+     * Run-now request (Y5-safe). Atomically stamps the run-request correlation
+     * (runId, MANUAL trigger, requester, masked effective parameter snapshot).
+     *
+     * One-shot semantics per status:
+     *  - SCHEDULED: NEXT_RUN_AT moves to the requested instant so the regular
+     *    dispatch loop picks it up immediately; the row stays SCHEDULED.
+     *  - PAUSED / ERROR / TIMEOUT / DEAD: NEXT_RUN_AT and STATUS stay untouched
+     *    — the request rides in the trigger stamp and is dispatched by
+     *    {@link #findPendingManualRuns(int)}; after the run the row returns to
+     *    its pre-run status (never silently re-enabled).
+     *
+     * Rejected (false, no exception) when the row is RUNNING/STOPPED/COMPLETED
+     * or already carries a pending manual request — callers translate that
+     * into a 409 conflict instead of overwriting the earlier request.
      */
     boolean requestManualRun(Long taskId, String runId, LocalDateTime triggerAtUtc,
                              String triggeredBy, String paramsSnapshot);
@@ -81,6 +98,14 @@ public interface TaskRepository {
     List<ScheduledTask> findDueTasks(LocalDateTime dueBefore, int limit);
     /** Unclaimed, overdue SCHEDULED tasks for the leader misfire loop. */
     List<ScheduledTask> findOverdueUnclaimed(LocalDateTime before, int limit);
+
+    /**
+     * Pending one-shot manual runs parked on non-scheduled rows (PAUSED, ERROR,
+     * TIMEOUT, DEAD): rows carrying a MANUAL trigger stamp that no worker has
+     * claimed yet, oldest request first. Never includes SCHEDULED rows — those
+     * are dispatched through the regular due loop.
+     */
+    List<ScheduledTask> findPendingManualRuns(int limit);
 
     void heartbeat(WorkerInfo worker, Long currentTaskId, String currentTaskName, String status, String error);
     void markWorkerOffline(String workerId);

@@ -208,12 +208,17 @@ class JdbcTaskRepositoryTest {
     }
 
     @Test
-    void requestManualRunOnlyAcceptsScheduledTasks() {
-        ScheduledTask saved = h2.repo().save(recurringTask("t-manual-paused"));
-        long id = saved.getId();
-        h2.repo().updateStatus(id, "PAUSED");
-        assertFalse(h2.repo().requestManualRun(id, "R-x", LocalDateTime.now(), "admin", null));
-        assertEquals("PAUSED", h2.repo().findById(id).getStatus());
+    void requestManualRunRejectedForTerminalStatesOnly() {
+        // PAUSED now carries a pending one-shot request instead of being rejected.
+        ScheduledTask paused = h2.repo().save(recurringTask("t-manual-paused"));
+        h2.repo().updateStatus(paused.getId(), "PAUSED");
+        assertTrue(h2.repo().requestManualRun(paused.getId(), "R-x", LocalDateTime.now(), "admin", null));
+        assertEquals("PAUSED", h2.repo().findById(paused.getId()).getStatus());
+
+        // Terminal states remain rejected.
+        ScheduledTask stopped = h2.repo().save(recurringTask("t-manual-stopped"));
+        h2.repo().updateStatus(stopped.getId(), "STOPPED");
+        assertFalse(h2.repo().requestManualRun(stopped.getId(), "R-y", LocalDateTime.now(), "admin", null));
     }
 
     @Test

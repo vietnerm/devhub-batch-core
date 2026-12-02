@@ -14,6 +14,7 @@ import {
   Pause,
   Pencil,
   Play,
+  RotateCcw,
   Terminal,
   Trash2,
   X,
@@ -154,34 +155,45 @@ function InspectorBody({
     [task.id, logFilter, timeWindow, windowFrom],
   );
 
-  // Initial load + reload on filter change.
+  // Initial load + reload on filter change. The fetch defers to a macrotask
+  // so setState never runs synchronously inside the effect body (cascading
+  // renders — see react.dev/learn/you-might-not-need-an-effect).
   useEffect(() => {
-    void loadHistory(1, false);
+    const timer = setTimeout(() => void loadHistory(1, false), 0);
+    return () => clearTimeout(timer);
   }, [loadHistory]);
 
   // Silent refresh when console data ticks (WS event / poll), preserving page.
   useEffect(() => {
-    if (refreshTick > 0) void loadHistory(historyPage, historyPage > 1);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (refreshTick <= 0) return;
+    const timer = setTimeout(() => void loadHistory(historyPage, historyPage > 1), 0);
+    return () => clearTimeout(timer);
   }, [refreshTick]);
 
   // Auto-open the log the console highlighted ("Xem log lần chạy này") —
   // reset the filters first so the requested row is actually in the list.
-  useEffect(() => {
+  // Adjust-state-during-render (documented React pattern) instead of an effect.
+  const [prevHighlight, setPrevHighlight] = useState<number | null>(null);
+  if (highlightLogId !== prevHighlight) {
+    setPrevHighlight(highlightLogId);
     if (highlightLogId !== null) {
       setLogFilter("ALL");
       setTimeWindow("all");
       setExpandedLogId(highlightLogId);
-      const timer = setTimeout(() => {
-        highlightRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-      }, 150);
-      return () => clearTimeout(timer);
     }
-  }, [highlightLogId]);
+  }
+  useEffect(() => {
+    if (highlightLogId === null || expandedLogId !== highlightLogId) return;
+    const timer = setTimeout(() => {
+      highlightRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [highlightLogId, expandedLogId]);
 
   const latestLog = detail.recentLogs?.[0] ?? null;
   const guard = (title: string) => (isAdmin ? title : "Cần quyền ADMIN để thao tác");
-  const actionable = ["SCHEDULED", "PAUSED", "ERROR", "TIMEOUT"].includes(task.status);
+  const actionable = ["SCHEDULED", "PAUSED", "ERROR", "TIMEOUT", "DEAD"].includes(task.status);
+  const failedState = task.status === "ERROR" || task.status === "TIMEOUT" || task.status === "DEAD";
 
   return (
     <div className="px-4 pb-4 pt-3">
@@ -382,13 +394,31 @@ function InspectorBody({
         {actionable && (
           <button
             type="button"
-            title={guard("Chạy ngay — mở hộp thoại override tham số lần chạy")}
-            disabled={!isAdmin || acting}
+            title={
+              task.lastTriggerId
+                ? `Đã có yêu cầu chạy đang chờ (runId ${task.lastTriggerId}) — không ghi đè`
+                : task.status === "SCHEDULED"
+                  ? guard("Chạy ngay — mở hộp thoại override tham số lần chạy")
+                  : guard("Chạy thử MỘT LẦN — task quay về trạng thái này khi chạy xong, lịch không tự bật lại")
+            }
+            disabled={!isAdmin || acting || Boolean(task.lastTriggerId)}
             onClick={() => onAction("run")}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
+            className={
+              task.status === "SCHEDULED"
+                ? "inline-flex items-center gap-1.5 rounded-lg border border-blue-300 bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40"
+                : "inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:bg-amber-700 disabled:cursor-not-allowed disabled:opacity-40"
+            }
           >
-            <Zap className="h-3.5 w-3.5" /> Chạy ngay
+            <Zap className="h-3.5 w-3.5" /> {task.status === "SCHEDULED" ? "Chạy ngay" : "Chạy thử một lần"}
           </button>
+        )}
+        {task.status === "RUNNING" && (
+          <span
+            title="Task đang chạy — không thể chạy trùng; đợi lần chạy kết thúc"
+            className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-cyan-200 bg-cyan-50 px-3 py-1.5 text-xs font-medium text-cyan-700 opacity-80"
+          >
+            <Zap className="h-3.5 w-3.5" /> Đang chạy — khóa chạy trùng
+          </span>
         )}
         <button
           type="button"
@@ -421,6 +451,17 @@ function InspectorBody({
               <Pause className="h-3.5 w-3.5" /> Tạm dừng
             </button>
           )
+        )}
+        {failedState && (
+          <button
+            type="button"
+            title={guard("Quay về SCHEDULED với lần chạy kế tiếp được tính lại — thao tác tường minh, KHÔNG tự động")}
+            disabled={!isAdmin || acting}
+            onClick={() => onAction("reactivate")}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-medium text-teal-700 transition hover:bg-teal-100 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <RotateCcw className="h-3.5 w-3.5" /> Kích hoạt lại lịch
+          </button>
         )}
         {armedDelete ? (
           <button

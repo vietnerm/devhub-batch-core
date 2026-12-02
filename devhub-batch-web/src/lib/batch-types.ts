@@ -82,8 +82,17 @@ export interface TriggerResponse {
   taskName: string;
   status: "REQUESTED" | string;
   receivedAt: string;
+  /** One-shot test run: the status the task returns to when the run finishes (null for SCHEDULED). */
+  restoreStatus: string | null;
   message: string;
 }
+
+/**
+ * Statuses the backend accepts for a manual run request.
+ * SCHEDULED = regular run-now; the rest = one-shot test run that restores
+ * the pre-run status afterwards (never silently re-enables the schedule).
+ */
+export const RUNNABLE_STATUSES = ["SCHEDULED", "PAUSED", "ERROR", "TIMEOUT", "DEAD"] as const;
 
 export interface WorkerDto {
   workerId: string;
