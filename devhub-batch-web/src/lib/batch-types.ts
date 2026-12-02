@@ -34,6 +34,10 @@ export interface TaskDto {
   nextRunAt: string | null;
   createdAt: string | null;
   updatedAt: string | null;
+  /** Job-board branch parsed server-side from BEAN_CLASS (JobTaxonomy — single rule). */
+  jobSite: string | null;
+  jobSystem: string | null;
+  jobFunction: string | null;
 }
 
 export interface TaskPage {
@@ -174,3 +178,58 @@ export const TASK_STATUS_FILTERS = [
   "STOPPED",
   "COMPLETED",
 ] as const;
+
+/* --- Job catalog ("Danh mục Job") --- */
+
+/** site → system → function branch (parsed server-side by JobTaxonomy). */
+export interface JobBranch {
+  site: string;
+  system: string;
+  function: string;
+}
+
+/** Declared parameter spec from @BatchParam on the job class. */
+export interface JobParamSpec {
+  name: string;
+  type: string;
+  required: boolean;
+  defaultValue: string;
+  masked: boolean;
+  description: string;
+}
+
+/** A scheduled task that uses this job class. */
+export interface JobUsage {
+  taskId: number;
+  taskName: string;
+  status: string;
+}
+
+/** One discoverable batch job (Runner subclass found by the classpath scan). */
+export interface JobDescriptor {
+  className: string;
+  simpleName: string;
+  name: string;
+  description: string;
+  branch: JobBranch;
+  params: JobParamSpec[];
+  paramsDeclared: boolean;
+  usage: JobUsage[];
+}
+
+/** Task pointing at a BEAN_CLASS that no longer exists on the classpath. */
+export interface OrphanTask {
+  taskId: number;
+  taskName: string;
+  missingClass: string;
+}
+
+/** Response of GET /api/jobs/catalog. */
+export interface JobCatalogResponse {
+  generatedAt: string;
+  basePackages: string[];
+  items: JobDescriptor[];
+  orphans: OrphanTask[];
+  jobCount: number;
+  orphanCount: number;
+}

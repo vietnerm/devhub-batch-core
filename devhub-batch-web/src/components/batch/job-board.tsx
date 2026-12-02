@@ -48,9 +48,8 @@ type JobBoardProps = {
 
 const KIND_LABEL: Record<FolderNode["kind"], string> = {
   site: "Nhánh site",
-  module: "Nhánh module",
   system: "Nhánh hệ thống",
-  function: "Nhóm function",
+  function: "Nhánh module/chức năng",
 };
 
 export function JobBoard(props: JobBoardProps) {
