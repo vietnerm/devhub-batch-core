@@ -67,6 +67,23 @@ Trang **Danh mục Job** (`/jobs`, menu trên top bar) là registry quét classp
   sách cấm JDK Base64 decoder của CVE-2026-114938 (`scripts/check-no-base64.sh`
   chặn ở CI). Secrets cấu hình dạng hex/`enc:<hex>`, không Base64.
 - 2 vai trò: **ADMIN** (tạo/sửa/xóa/pause/resume/trigger) và **VIEWER** (chỉ xem).
+- **Tài khoản demo chỉ tồn tại trong profile `demo`** (application-demo.yml).
+  Các profile khác KHÔNG còn mật khẩu mặc định: user cấu hình không có mật
+  khẩu → bị bỏ qua, không ai đăng nhập được → console mở luồng
+  **First-run Setup** (`GET /api/setup/status` → `setupRequired=true`).
+- **First-run Setup** (bắt buộc trước production): mã bootstrap một lần
+  `BATCH_SETUP_TOKEN` mở `POST /api/setup/bootstrap` — tạo admin đầu tiên
+  (BCrypt, persist `data/setup-state.json`, chmod 600) rồi **khóa setup vĩnh
+  viễn** (`409 SETUP_LOCKED`). `POST /api/setup/db-test` kiểm tra kết nối +
+  schema DB (chỉ đọc) trước khi dùng thật.
+- **Production fail-fast:** profile `production` thiếu `DB_URL` /
+  `DB_USERNAME` / `BATCH_DB_PASSWORD` / secret JWT riêng / tài khoản admin →
+  ứng dụng dừng khởi động và in đúng tên biến còn thiếu
+  (`ProductionStartupGuard`). Profile khác được audit WARN trong log
+  (`StartupSecurityAuditor`). Production cấm H2, cấm bật cùng `demo`.
+- **Đổi mật khẩu:** nút "Đổi mật khẩu" trên console hoặc
+  `POST /api/auth/change-password` — kiểm tra mật khẩu hiện tại, BCrypt và
+  persist override (sống qua restart).
 - Dockerfile API dùng `eclipse-temurin:25.0.5.1_2-jre` + `-XX:-UseBASE64Intrinsics`.
 
 ## Chạy demo nhanh (không cần MySQL)
@@ -82,7 +99,18 @@ java -Dslf4j.provider=ch.qos.logback.classic.spi.LogbackServiceProvider \
 
 Web: xem `devhub-batch-web/README.md` (`bun install && bun run dev`).
 
+**DB demo cũ bị thiếu task theo package mới?** `DemoTaskTopUp` (profile demo,
+idempotent) bổ túc tự động: giữ nguyên task đang có, thêm task mẫu còn thiếu
+cho `GO/A4` + `ZZ/A0/ZZA0_13xx–1401` ở trạng thái **PAUSED** — xuất hiện trên
+Job Board nhưng scheduler không tự chạy lịch; muốn chạy thử thì bấm "Chạy ngay"
+(run một lần, xong trả lại PAUSED). Log: `event=demo.topup added=…`.
+
 ## Chạy production stack
+
+Xem **[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)** — hướng dẫn đầy đủ:
+profile `production` (fail-fast khi thiếu cấu hình an toàn), luồng
+**First-run Setup** (kiểm tra DB → tạo admin đầu tiên bằng mã bootstrap một
+lần → khóa setup), checklist an toàn trước khi quảng bá.
 
 ```bash
 mvn -B -ntp -DskipTests package
@@ -91,11 +119,20 @@ docker compose up -d --build
 # web: http://localhost:3000 · api: http://localhost:8080
 ```
 
+> Stack compose trên dùng profile `mysql` với giá trị mặc định để dựng nhanh —
+> **chỉ dùng local/staging**. Môi trường thật đặt
+> `SPRING_PROFILES_ACTIVE=production` theo docs/DEPLOYMENT.md; thiếu cấu hình
+> an toàn ứng dụng sẽ dừng khởi động và in đúng tên biến còn thiếu.
+
 ## API v1
 
 | Method | Path | Vai trò |
 |---|---|---|
 | POST | `/api/auth/login` | public |
+| POST | `/api/auth/change-password` (body `{currentPassword, newPassword}`) | authenticated |
+| GET | `/api/setup/status` (setupRequired/bootstrapTokenConfigured/setupLocked) | public |
+| POST | `/api/setup/db-test` (header `X-Setup-Token`, chỉ đọc — kiểm tra DB + schema) | setup gate |
+| POST | `/api/setup/bootstrap` (header `X-Setup-Token` — tạo admin đầu tiên, sau đó khóa vĩnh viễn) | setup gate |
 | GET | `/api/tasks?page&size&status&q&sort&dir` | authenticated |
 | GET | `/api/tasks/{id}` | authenticated |
 | GET | `/api/tasks/{id}/logs?page&size&status&from&to&runId` | authenticated |

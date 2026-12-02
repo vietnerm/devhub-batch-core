@@ -2,19 +2,21 @@
 
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import Link from "next/link";
-import { LogOut, Workflow } from "lucide-react";
+import { Loader2, LogOut, Workflow } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { clearAuth, subscribeAuth, authSnapshot } from "@/lib/batch-api";
+import { clearAuth, subscribeAuth, authSnapshot, fetchSetupStatus } from "@/lib/batch-api";
 import {
   connectBatchEvents,
   disconnectBatchEvents,
   onSocketStatus,
   type SocketStatus,
 } from "@/lib/batch-events";
-import type { BatchAuth } from "@/lib/batch-types";
+import type { BatchAuth, SetupStatus } from "@/lib/batch-types";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ChangePasswordDialog } from "./change-password-dialog";
 import { LoginGate } from "./login-gate";
+import { SetupGate } from "./setup-gate";
 
 export type ConsolePage = "board" | "catalog";
 
@@ -56,7 +58,38 @@ export default function ConsoleChrome({
     return () => disconnectBatchEvents();
   }, [token]);
 
+  /* --- First-run Setup: hỏi API xem có cần cài đặt ban đầu không ------------
+   * Chỉ chạy khi CHƯA đăng nhập; API cũ không có endpoint setup → catch rỗng
+   * và rơi về LoginGate như trước (tương thích ngược). */
+  const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
+  const [setupChecked, setSetupChecked] = useState(false);
+  useEffect(() => {
+    if (auth) return;
+    let cancelled = false;
+    fetchSetupStatus()
+      .then((s) => {
+        if (!cancelled) setSetupStatus(s);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setSetupChecked(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [auth]);
+
   if (!auth) {
+    if (!setupChecked) {
+      return (
+        <div className="min-h-screen grid place-items-center bg-gradient-to-br from-teal-50/60 via-white to-stone-100">
+          <Loader2 className="h-6 w-6 animate-spin text-stone-400" />
+        </div>
+      );
+    }
+    if (setupStatus?.setupRequired) {
+      return <SetupGate status={setupStatus} />;
+    }
     return <LoginGate onLogin={() => undefined} />;
   }
 
@@ -111,6 +144,7 @@ export default function ConsoleChrome({
                 {auth.role}
               </Badge>
             </div>
+            <ChangePasswordDialog username={auth.username} />
             <Button
               variant="ghost"
               size="sm"

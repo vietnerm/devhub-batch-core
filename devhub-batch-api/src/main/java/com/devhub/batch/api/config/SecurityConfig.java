@@ -42,6 +42,10 @@ public class SecurityConfig {
                 .authorizeHttpRequests(a -> a
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers("/api/auth/login").permitAll()
+                        // First-run Setup: endpoints công khai nhưng tự kiểm tra
+                        // mã bootstrap một lần (BATCH_SETUP_TOKEN) bên trong —
+                        // /setup/bootstrap bị khóa vĩnh viễn sau khi hoàn tất.
+                        .requestMatchers("/api/setup/**").permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(e -> e.authenticationEntryPoint((req, res, ex) ->
                         res.sendError(401, "Unauthorized: missing or invalid token")))

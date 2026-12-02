@@ -1,0 +1,43 @@
+# Production profile — cấu hình an toàn BẮT BUỘC, không có giá trị mặc định.
+#
+# Profile "production" chạy kèm ProductionStartupGuard (META-INF/spring.factories):
+# thiếu bất kỳ biến nào bên dưới → ứng dụng DỪNG KHỞI ĐỘNG và in đúng tên biến
+# còn thiếu (fail-fast), thay vì chạy với H2/tài khoản demo/secret mặc định.
+#
+# Bật bằng: SPRING_PROFILES_ACTIVE=production (kết hợp datasource MySQL bên dưới).
+# Checklist đầy đủ: docs/DEPLOYMENT.md
+flowsql:
+  datasources:
+    main:
+      type: mysql
+      # Default rỗng có chủ ý: ProductionStartupGuard (chạy trước khi bean nào
+      # được tạo) là nơi báo "thiếu DB_URL/..." — không dùng placeholder thiếu
+      # default để tránh PlaceholderResolutionException che mất thông báo rõ ràng.
+      jdbc-url: ${DB_URL:}
+      username: ${DB_USERNAME:}
+      password: ${BATCH_DB_PASSWORD:}
+      max-pool-size: ${DB_POOL_SIZE:10}
+      min-idle: 2
+      slow-query-ms: 500
+
+batch:
+  # MySQL: core DatabaseMigrator áp db/migration/*.sql lúc khởi động.
+  migrate-on-startup: ${BATCH_MIGRATE_ON_STARTUP:true}
+
+  api:
+    jwt-secret-hex: ${BATCH_API_JWT_SECRET_HEX:}
+    token-ttl-minutes: ${BATCH_API_TOKEN_TTL_MINUTES:480}
+    users:
+      - username: admin
+        # Một trong hai: đặt mật khẩu gốc qua env, HOẶC để rỗng và chạy luồng
+        # First-run Setup (BATCH_SETUP_TOKEN) tạo admin đầu tiên — startup
+        # guard cho phép thiếu cả hai chỉ khi có BATCH_SETUP_TOKEN.
+        password: ${BATCH_API_ADMIN_PASSWORD:}
+        password-hash: ${BATCH_API_ADMIN_PASSWORD_HASH:}
+        role: ADMIN
+      - username: viewer
+        # Tùy chọn: không đặt biến → user viewer bị bỏ qua (không dùng được).
+        password: ${BATCH_API_VIEWER_PASSWORD:}
+        role: VIEWER
+  cors:
+    allowed-origins: ${BATCH_API_CORS_ORIGINS:*}

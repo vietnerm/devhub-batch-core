@@ -1,4 +1,4 @@
-import type { BatchAuth } from "./batch-types";
+import type { BatchAuth, DbTestResult, SetupStatus } from "./batch-types";
 
 /**
  * API client for devhub-batch-api.
@@ -142,4 +142,63 @@ export function wsUrl(token: string): string {
     return `${protocol}//${host}/ws/events?token=${encodeURIComponent(token)}`;
   }
   return `${protocol}//${location.host}/?XTransformPort=${API_PORT}&token=${encodeURIComponent(token)}`;
+}
+
+/* --- First-run Setup (/api/setup/*) --- */
+
+/** Hỏi API xem app có đang cần luồng First-run Setup không (endpoint công khai). */
+export async function fetchSetupStatus(): Promise<SetupStatus> {
+  const res = await fetch(apiUrl("/api/setup/status"), { cache: "no-store" });
+  if (!res.ok) throw new ApiError(res.status, `HTTP ${res.status}`);
+  return (await res.json()) as SetupStatus;
+}
+
+async function postSetup<T>(path: string, body: unknown, setupToken: string): Promise<T> {
+  const res = await fetch(apiUrl(path), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Setup-Token": setupToken },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`;
+    let code: string | null = null;
+    try {
+      const payload = (await res.json()) as { message?: string; code?: string };
+      if (payload?.message) message = payload.message;
+      if (payload?.code) code = payload.code;
+    } catch {
+      /* giữ message mặc định */
+    }
+    throw new ApiError(res.status, message, code);
+  }
+  return (await res.json()) as T;
+}
+
+/** Bước 1: kiểm tra kết nối DB (chỉ đọc) trước khi đưa vào cấu hình thật. */
+export function testDbConnection(
+  setupToken: string,
+  jdbcUrl: string,
+  username: string,
+  password: string,
+): Promise<DbTestResult> {
+  return postSetup<DbTestResult>("/api/setup/db-test", { jdbcUrl, username, password }, setupToken);
+}
+
+/** Bước 2: tạo tài khoản admin đầu tiên bằng mã bootstrap một lần — API khóa setup ngay sau đó. */
+export function completeSetup(
+  setupToken: string,
+  username: string,
+  password: string,
+  confirm: string,
+): Promise<BatchAuth> {
+  return postSetup<BatchAuth>("/api/setup/bootstrap", { username, password, confirm }, setupToken);
+}
+
+/** Đổi mật khẩu cho chính mình (yêu cầu đăng nhập). */
+export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  await api("/api/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
 }
