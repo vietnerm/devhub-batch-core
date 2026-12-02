@@ -13,6 +13,8 @@ import {
   Loader2,
   Pause,
   Pencil,
+  Pin,
+  PinOff,
   Play,
   RotateCcw,
   Terminal,
@@ -22,6 +24,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/batch-api";
+import { useI18n } from "@/lib/i18n";
 import {
   fmtDateTime,
   fmtDuration,
@@ -51,6 +54,10 @@ type JobInspectorProps = {
   onAction: (action: TaskAction) => void;
   onEdit: () => void;
   onDismissTracking: () => void;
+  /** Task đang được pin trong watchlist — undefined ẩn nút. */
+  watched?: boolean;
+  /** Bật/tắt pin task đang mở. */
+  onToggleWatch?: () => void;
 };
 
 const LOG_FILTERS = [
@@ -70,21 +77,40 @@ const TIME_WINDOWS = [
 const PAGE_SIZE = 10;
 
 export function JobInspector(props: JobInspectorProps) {
-  const { detail, loading, onClose } = props;
+  const { detail, loading, onClose, watched, onToggleWatch } = props;
+  const { t } = useI18n();
   return (
     <section className="rounded-2xl border border-stone-200/80 bg-white shadow-sm">
       <div className="flex items-center justify-between border-b border-stone-100 px-4 py-3">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
           Job inspector
         </h2>
-        <button
-          type="button"
-          title="Đóng inspector"
-          onClick={onClose}
-          className="rounded-md p-1 text-stone-400 transition hover:bg-stone-100 hover:text-stone-600"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {detail && onToggleWatch !== undefined && (
+            <button
+              type="button"
+              title={watched ? t("pin.unwatchTask") : t("pin.watchTask")}
+              aria-label={watched ? t("pin.unwatchTask") : t("pin.watchTask")}
+              onClick={onToggleWatch}
+              className={cn(
+                "rounded-lg border p-1.5 transition",
+                watched
+                  ? "border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100"
+                  : "border-stone-200 bg-white text-stone-400 hover:bg-stone-50 hover:text-stone-600",
+              )}
+            >
+              {watched ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+            </button>
+          )}
+          <button
+            type="button"
+            title="Đóng inspector"
+            onClick={onClose}
+            className="rounded-md p-1 text-stone-400 transition hover:bg-stone-100 hover:text-stone-600"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       {!detail ? (

@@ -12,6 +12,7 @@ import {
   type SocketStatus,
 } from "@/lib/batch-events";
 import type { BatchAuth, SetupStatus } from "@/lib/batch-types";
+import { LanguageToggle } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ChangePasswordDialog } from "./change-password-dialog";
@@ -128,6 +129,7 @@ export default function ConsoleChrome({
             </nav>
           </div>
           <div className="flex items-center gap-2.5">
+            <LanguageToggle />
             <div className="hidden items-center gap-2 sm:flex">
               <div className="flex h-7 w-7 items-center justify-center rounded-full bg-sky-600 text-[10px] font-semibold text-white">
                 {auth.username.slice(0, 2).toUpperCase()}

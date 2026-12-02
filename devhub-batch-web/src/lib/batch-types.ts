@@ -244,6 +244,50 @@ export interface SetupStatus {
   profile: string;
 }
 
+/* --- Watchlist ("Theo dõi của tôi", /api/watchlist) --- */
+
+/** One pinned row of SYS_USER_WATCHLIST. */
+export interface WatchlistItem {
+  id: number;
+  username: string;
+  entityType: "TASK" | "WORKER" | string;
+  entityId: string;
+  createdAt: string | null;
+}
+
+/** Pinned task + health snapshot (last 10 terminal runs). */
+export interface TaskWatch {
+  id: number;
+  taskName: string;
+  status: string;
+  workerId: string | null;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  runsWindow: number;
+  successWindow: number;
+  successRatePct: number;
+  avgDurationMs: number | null;
+}
+
+/** Pinned worker + heartbeat snapshot. */
+export interface WorkerWatch {
+  workerId: string;
+  status: string;
+  machineName: string;
+  lastHeartbeatAt: string | null;
+  currentTaskId: number | null;
+  currentTaskName: string | null;
+}
+
+/** Response of GET /api/watchlist/detail — widget data + missing reporting. */
+export interface WatchlistDetail {
+  tasks: TaskWatch[];
+  workers: WorkerWatch[];
+  missingTasks: number[];
+  missingWorkers: string[];
+  generatedAt: string;
+}
+
 /** Response of POST /api/setup/db-test (DbProbe.Result). */
 export interface DbTestResult {
   connectable: boolean;
