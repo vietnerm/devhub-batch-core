@@ -17,11 +17,11 @@ import {
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/batch-api";
 import { useBatchPolling } from "@/hooks/use-batch-polling";
+import { useJobPrefill } from "@/hooks/use-job-prefill";
 import { useRunTracking, deriveRunPhase, type RunTrackingState } from "@/hooks/use-run-tracking";
 import { onBatchEvent, reconnectNow } from "@/lib/batch-events";
 import type { SocketStatus } from "@/lib/batch-events";
-import type { JobCatalogResponse, StatsSummary, TaskDetail, TaskDto, TriggerResponse, WorkerDto } from "@/lib/batch-types";
-import { jobDefaultsJson, jobFunctionCodeSuggestion } from "@/lib/job-catalog-utils";
+import type { StatsSummary, TaskDetail, TaskDto, TriggerResponse, WorkerDto } from "@/lib/batch-types";
 import { statusToken } from "@/lib/status-token";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -31,7 +31,7 @@ import { JobBoard } from "./job-board";
 import { WorkerMonitor } from "./worker-monitor";
 import { JobInspector } from "./job-inspector";
 import { RunDialog } from "./run-dialog";
-import { TaskFormDialog, type TaskFormPrefill } from "./task-form-dialog";
+import { TaskFormDialog } from "./task-form-dialog";
 import type { TaskAction } from "./task-card";
 
 type OpsConsoleProps = {
@@ -75,48 +75,11 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
   const runDoneToasted = useRef<string | null>(null);
 
   /* --- "Lên lịch cho job này" từ trang Danh mục Job (?job=<FQN>) ----------
-   * Đọc query lúc mount (useState initializer — không setState-in-effect),
-   * mở sẵn form tạo job rồi resolve metadata (functionCode gợi ý + tham số
-   * mặc định) từ /api/jobs/catalog. Chỉ áp dụng cho ADMIN.
+   * Reactive qua useSearchParams (useJobPrefill): CTA client-side từ /jobs,
+   * mở link trực tiếp hay đăng nhập sau khi mở link đều mở form đúng một
+   * lần với prefill từ /api/jobs/catalog; FQN lạ báo lỗi thay vì bỏ qua.
    */
-  const [prefillQuery] = useState<string | null>(() => {
-    if (typeof window === "undefined" || !isAdmin) return null;
-    const match = /[?&]job=([^&]+)/.exec(window.location.search);
-    return match ? decodeURIComponent(match[1]) : null;
-  });
-  const [prefill, setPrefill] = useState<TaskFormPrefill | null>(
-    () => (prefillQuery ? { beanClass: prefillQuery, functionCode: "", functionName: "", parameters: null } : null),
-  );
-
-  useEffect(() => {
-    if (!prefillQuery) return;
-    // Dọn query param ngay sau khi đã đọc — refresh không mở lại form.
-    const url = new URL(window.location.href);
-    url.searchParams.delete("job");
-    window.history.replaceState(null, "", url.toString());
-    // Resolve metadata trong async callback (đúng pattern useBatchPolling).
-    let cancelled = false;
-    void api<JobCatalogResponse>("/api/jobs/catalog")
-      .then((res) => {
-        if (cancelled) return;
-        const job = res.items.find((j) => j.className === prefillQuery);
-        if (job) {
-          setPrefill({
-            beanClass: job.className,
-            functionCode: jobFunctionCodeSuggestion(job),
-            functionName: job.name !== job.simpleName ? job.name : "",
-            parameters: jobDefaultsJson(job),
-          });
-          toast.info(`Đang lên lịch cho job ${job.simpleName}`, {
-            description: "Form đã prefill beanClass + tham số mặc định — kiểm tra rồi bấm Tạo job.",
-          });
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [prefillQuery]);
+  const { prefill, dismissPrefill } = useJobPrefill(isAdmin);
 
   // Debounce the search box into the actual query param (300ms).
   useEffect(() => {
@@ -532,7 +495,7 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
         open={newJobOpen || prefill !== null}
         onOpenChange={(open) => {
           setNewJobOpen(open);
-          if (!open) setPrefill(null);
+          if (!open) dismissPrefill();
           if (open) setEditTaskId(null);
         }}
         task={null}
