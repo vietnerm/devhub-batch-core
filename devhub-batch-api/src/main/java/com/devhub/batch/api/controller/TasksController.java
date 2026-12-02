@@ -101,6 +101,17 @@ public class TasksController {
     }
 
     /**
+     * Explicit ERROR/TIMEOUT/DEAD → SCHEDULED transition: the operator has
+     * inspected/fixed the task and wants its recurring schedule back. Separate
+     * from the one-shot test run on purpose — never automatic.
+     */
+    @PostMapping("/{id}/reactivate")
+    @PreAuthorize("hasRole('ADMIN')")
+    public TaskDto reactivate(@PathVariable Long id) {
+        return TaskDto.fromModel(taskService.reactivate(id));
+    }
+
+    /**
      * Run-now request. Returns REQUESTED + runId (the scheduler claims and a
      * worker executes afterwards); the optional body carries a per-run
      * parameter override. The effective parameters are secret-masked before

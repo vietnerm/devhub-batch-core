@@ -40,6 +40,15 @@ public class TaskService {
 
     private static final DateTimeFormatter RUN_ID_FMT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
+    /**
+     * Statuses a manual run request may target. SCHEDULED bumps NEXT_RUN_AT
+     * (regular dispatch); PAUSED/ERROR/TIMEOUT/DEAD get a one-shot test run
+     * that restores the pre-run status afterwards. RUNNING can never be
+     * double-run and STOPPED/COMPLETED are terminal by design.
+     */
+    static final java.util.Set<String> RUNNABLE_STATUSES =
+            java.util.Set.of("SCHEDULED", "PAUSED", "ERROR", "TIMEOUT", "DEAD");
+
     private final TaskRepository repo;
     private final LogQueryDao logs;
 
@@ -159,17 +168,33 @@ public class TaskService {
      * still claim the task and a worker must run it. The returned runId travels
      * with the execution log (RUN_ID) and WebSocket events so the UI can follow
      * exactly this run even when several triggers happen back to back.
+     *
+     * One-shot semantics (restoreStatus): for PAUSED/ERROR/TIMEOUT/DEAD the run
+     * is a TEST — the row returns to restoreStatus when it finishes, the
+     * recurring schedule is never silently re-enabled (explicit resume /
+     * reactivate only).
      */
     public TriggerResponse triggerNow(Long id, String parametersOverride, String requestedBy) {
         ScheduledTask task = require(id);
-        if (!"SCHEDULED".equals(task.getStatus())) {
-            throw ApiException.conflict(switch (task.getStatus() == null ? "" : task.getStatus()) {
-                case "PAUSED" -> "Task đang Tạm dừng — cần Tiếp tục lịch chạy trước khi chạy ngay. (PAUSED)";
-                case "RUNNING" -> "Task đang chạy — đợi lần chạy hiện tại kết thúc rồi hẹn lịch/lần chạy kế tiếp. (RUNNING)";
-                case "STOPPED" -> "Task đã dừng hẳn — không thể chạy ngay. (STOPPED)";
-                case "DEAD" -> "Task đã hết lượt thử lại (DEAD) — kiểm tra lỗi, sửa cấu hình rồi chạy lại sau khi xử lý. (DEAD)";
-                default -> "Chỉ chạy ngay được task ở trạng thái SCHEDULED (current: " + task.getStatus() + ")";
-            });
+        String status = task.getStatus() == null ? "" : task.getStatus();
+        if (!RUNNABLE_STATUSES.contains(status)) {
+            throw ApiException.conflict(switch (status) {
+                case "RUNNING" -> "Task đang chạy — không thể chạy trùng. Đợi lần chạy hiện tại kết thúc "
+                        + "(hoặc timeout) rồi hãy gửi yêu cầu mới. (RUNNING)";
+                case "STOPPED" -> "Task đã dừng hẳn (STOPPED) — không thể chạy ngay. Nếu cần chạy lại, "
+                        + "kiểm tra cấu hình rồi kích hoạt lại lịch. (STOPPED)";
+                case "COMPLETED" -> "Task đã hoàn thành (COMPLETED) — lịch một lần đã chạy xong. "
+                        + "Cần chạy lại thì sửa lịch hoặc tạo task mới. (COMPLETED)";
+                default -> "Trạng thái " + status + " không cho phép gửi yêu cầu chạy "
+                        + "(only SCHEDULED/PAUSED/ERROR/TIMEOUT/DEAD accept run requests)";
+            }, "TASK_STATE_CONFLICT");
+        }
+        if (task.getLastTriggerId() != null) {
+            // A pending/active manual request already rides this row — never overwrite it.
+            throw ApiException.conflict("Đã có yêu cầu chạy đang chờ hoặc đang thực hiện cho task này "
+                    + "(runId " + task.getLastTriggerId() + ", gửi lúc " + task.getLastTriggerAt()
+                    + "). Đợi lần chạy đó kết thúc rồi gửi yêu cầu mới — yêu cầu mới sẽ không ghi đè yêu cầu cũ.",
+                    "RUN_REQUEST_PENDING");
         }
         String effective;
         try {
@@ -181,12 +206,42 @@ public class TaskService {
         LocalDateTime now = Times.nowUtc();
         boolean accepted = repo.requestManualRun(id, runId, now, requestedBy, effective);
         if (!accepted) {
-            // Lost a race with the dispatch loop (task just claimed) — report honestly.
-            throw ApiException.conflict("Yêu cầu chưa được tiếp nhận: task vừa chuyển khỏi trạng thái SCHEDULED "
-                    + "(đang chạy hoặc đã tạm dừng). Vui lòng tải lại và thử lại.");
+            // Lost a race: the task was just claimed by a worker, just changed
+            // state, or another request landed first — report honestly.
+            throw ApiException.conflict("Yêu cầu chưa được tiếp nhận: task vừa chuyển trạng thái hoặc có yêu cầu "
+                    + "khác được ghi trước. Vui lòng tải lại dữ liệu mới nhất rồi thử lại.",
+                    "TASK_STATE_CONFLICT");
         }
-        return new TriggerResponse(runId, task.getId(), task.getTaskName(), "REQUESTED", now,
-                "Đã nhận yêu cầu chạy — đang chờ scheduler tiếp nhận (poll " + runId + ")");
+        String restoreStatus = "SCHEDULED".equals(status) ? null : status;
+        String message = "SCHEDULED".equals(status)
+                ? "Đã nhận yêu cầu chạy — đang chờ scheduler tiếp nhận (poll " + runId + ")"
+                : "Đã nhận yêu cầu CHẠY THỬ MỘT LẦN (runId " + runId + ") — task sẽ quay về trạng thái "
+                  + status + " sau khi chạy xong; lịch định kỳ không được bật lại tự động.";
+        return new TriggerResponse(runId, task.getId(), task.getTaskName(), "REQUESTED", now, restoreStatus, message);
+    }
+
+    /**
+     * Explicit path back to the schedule for failed states: ERROR/TIMEOUT/DEAD
+     * → SCHEDULED with a freshly planned NEXT_RUN_AT. Never called implicitly —
+     * the UI exposes it as a separate action from the one-shot test run, and
+     * operators are expected to fix the task (edit) before reactivating.
+     */
+    public ScheduledTask reactivate(Long id) {
+        ScheduledTask task = require(id);
+        String status = task.getStatus() == null ? "" : task.getStatus();
+        if ("RUNNING".equals(status)) {
+            throw ApiException.conflict("Task đang chạy — đợi lần chạy kết thúc rồi mới kích hoạt lại lịch. (RUNNING)",
+                    "TASK_STATE_CONFLICT");
+        }
+        if (!"ERROR".equals(status) && !"TIMEOUT".equals(status) && !"DEAD".equals(status)) {
+            throw ApiException.conflict("Chỉ kích hoạt lại được task ở trạng thái LỖI/QUÁ HẠN/DEAD — task hiện "
+                    + status + ". PAUSED dùng Tiếp tục lịch (resume), SCHEDULED không cần kích hoạt lại.",
+                    "TASK_STATE_CONFLICT");
+        }
+        repo.updateStatus(id, "SCHEDULED");
+        ScheduledTask reloaded = require(id);
+        repo.updatePlannedNextRun(id, SchedulePlanner.initialNextRun(reloaded, Times.nowUtc()));
+        return require(id);
     }
 
     /** UTC "now" for the run-request stamp comes from the core clock. */

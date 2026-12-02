@@ -71,8 +71,10 @@ docker compose up -d --build
 | POST | `/api/tasks` | ADMIN |
 | PUT | `/api/tasks/{id}` (body gồm `resumeAfterSave`) | ADMIN |
 | POST | `/api/tasks/{id}/pause` · `/resume` | ADMIN |
-| POST | `/api/tasks/{id}/trigger` (body tuỳ chọn `{"parameters": ...}`) → `TriggerResponse{runId,status=REQUESTED}` | ADMIN |
+| POST | `/api/tasks/{id}/reactivate` (ERROR/TIMEOUT/DEAD → SCHEDULED, tường minh) | ADMIN |
+| POST | `/api/tasks/{id}/trigger` (body tuỳ chọn `{"parameters": ...}`) → `TriggerResponse{runId,restoreStatus,status=REQUESTED}` | ADMIN |
 | DELETE | `/api/tasks/{id}` | ADMIN |
+| GET | `/api/diagnostics/schema` (so khớp cột DB với mã nguồn) | ADMIN |
 | GET | `/api/workers` | authenticated |
 | GET | `/api/stats/summary` · `/api/stats/timeline?hours` · `/api/stats/latest-failure` | authenticated |
 | POST | `/api/cron/check` (trả 5 lần chạy kế tiếp) | authenticated |
@@ -80,11 +82,21 @@ docker compose up -d --build
 
 ## Run tracking & parameters (data contract)
 
-- **Chạy ngay ≠ đã chạy.** `POST /trigger` chỉ *tiếp nhận* yêu cầu: đưa
-  `NEXT_RUN_AT` về hiện tại và sinh `runId` (`RyyyyMMddHHmmss-<12 hex>`).
-  Response `status=REQUESTED`; scheduler claim → worker chạy → execution log
-  mang đúng `runId` đó (cột `RUN_ID` trong `SYS_TASK_EXECUTION_LOGS`), kèm
-  `TRIGGER_TYPE=MANUAL|SCHEDULED` và snapshot tham số hiệu lực.
+- **Chạy ngay ≠ đã chạy.** `POST /trigger` chỉ *tiếp nhận* yêu cầu và sinh
+  `runId` (`RyyyyMMddHHmmss-<12 hex>`). Response `status=REQUESTED`; scheduler
+  claim → worker chạy → execution log mang đúng `runId` đó (cột `RUN_ID` trong
+  `SYS_TASK_EXECUTION_LOGS`), kèm `TRIGGER_TYPE=MANUAL|SCHEDULED` và snapshot
+  tham số hiệu lực.
+- **Chạy thử MỘT lần cho task lỗi/tạm dừng.** `POST /trigger` được nhận ở cả
+  `PAUSED/ERROR/TIMEOUT/DEAD` (policy trong `TaskService.RUNNABLE_STATUSES`):
+  yêu cầu chỉ ghi trigger stamp (`LAST_TRIGGER_*`), KHÔNG đổi STATUS, KHÔNG
+  động `NEXT_RUN_AT`; scheduler có queue riêng (`findPendingManualRuns`) claim
+  chúng; khi chạy xong, `PRE_RUN_STATUS` (captured lúc claim) được khôi phục —
+  PAUSED ở lại PAUSED, task lỗi giữ diagnostic, lịch không bao giờ tự bật lại.
+  Response mang `restoreStatus` để UI hiển thị đúng ngữ nghĩa này. `RUNNING` → 409
+  `TASK_STATE_CONFLICT`; khi còn yêu cầu chờ → 409 `RUN_REQUEST_PENDING`
+  (không ghi đè runId cũ). Quay lại lịch là thao tác tường minh:
+  `POST /reactivate` (chỉ ERROR/TIMEOUT/DEAD, tính lại `NEXT_RUN_AT`).
 - **Edit lifecycle (Pause → Edit → Resume):** sửa chỉ được khi task ở
   `PAUSED` (hoặc `ERROR/TIMEOUT/DEAD` để xử lý sự cố). `SCHEDULED` → 409 kèm
   hướng dẫn pause; `RUNNING` → 409 khóa. Lưu **giữ nguyên trạng thái** (không
@@ -104,6 +116,18 @@ docker compose up -d --build
   `yyyy-MM-ddTHH:mm:ss`) và `runId`. `RESULT` là output Runner (log buffer) —
   chưa gồm stdout/stderr console; nếu cần console log thật thì phải thiết kế
   thu thập riêng (kèm giới hạn dung lượng + masking).
+- **Lỗi database có mã:** mọi lỗi repository trả JSON
+  `{status, code, message, timestamp}` — `code` phân loại
+  (`DB_SCHEMA_MISMATCH`, `DB_ERROR`, `TASK_STATE_CONFLICT`,
+  `RUN_REQUEST_PENDING`, `UNIQUE_VIOLATION`, `VALIDATION`...). Chi tiết SQL
+  (SQLState, vendor errorCode, nguyên nhân gốc, taskId/runId) chỉ nằm ở log
+  server (`event=repo.<op>_failed`), không bao giờ trả cho client.
+- **Schema verification:** `SchemaDiagnostics` đối chiếu cột thực tế của
+  `SYS_SCHEDULED_TASKS`/`SYS_TASK_EXECUTION_LOGS` với mã nguồn: log WARN lúc
+  startup, endpoint `GET /api/diagnostics/schema` cho ADMIN, và quy lỗi thiếu
+  cột về `DB_SCHEMA_MISMATCH` thay vì 500 chung chung. H2 demo tự nâng cấp
+  bảng cũ bằng `ADD COLUMN IF NOT EXISTS`; MySQL qua migration
+  `V20260816` + `V20260817` (guarded, idempotent).
 
 ## CI
 

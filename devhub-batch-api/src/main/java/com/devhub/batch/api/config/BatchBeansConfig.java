@@ -4,6 +4,7 @@ import com.devhub.batch.core.config.BatchConfig;
 import com.devhub.batch.core.migrate.DatabaseMigrator;
 import com.devhub.batch.core.repository.JdbcTaskRepository;
 import com.devhub.batch.core.repository.TaskRepository;
+import com.devhub.batch.core.support.SchemaDiagnostics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.InitializingBean;
@@ -94,6 +95,10 @@ public class BatchBeansConfig {
             } else if (batchConfig.isMigrateOnStartup()) {
                 new DatabaseMigrator(db).migrate();
             }
+            // Post-bootstrap verification: names the exact missing columns while
+            // the operator still has the startup log open (the failing UPDATE
+            // hours later is the alternative — and it hides the cause).
+            SchemaDiagnostics.logIfIncomplete(db, log);
         };
     }
 
