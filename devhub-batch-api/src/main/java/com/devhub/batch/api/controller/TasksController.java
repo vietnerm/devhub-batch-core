@@ -1,14 +1,20 @@
 package com.devhub.batch.api.controller;
 
+import com.devhub.batch.api.dao.LogQueryDao;
 import com.devhub.batch.api.dao.TaskQueryDao;
+import com.devhub.batch.api.dto.MonitorDtos.LogPage;
 import com.devhub.batch.api.dto.TaskDtos.CreateTaskRequest;
 import com.devhub.batch.api.dto.TaskDtos.TaskDetail;
 import com.devhub.batch.api.dto.TaskDtos.TaskDto;
 import com.devhub.batch.api.dto.TaskDtos.TaskPage;
+import com.devhub.batch.api.dto.TaskDtos.TriggerResponse;
+import com.devhub.batch.api.dto.TaskDtos.TriggerTaskRequest;
 import com.devhub.batch.api.dto.TaskDtos.UpdateTaskRequest;
+import com.devhub.batch.api.security.AuthUser;
 import com.devhub.batch.api.service.TaskService;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -20,6 +26,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDateTime;
 import java.util.Map;
 
 @RestController
@@ -28,10 +35,12 @@ public class TasksController {
 
     private final TaskService taskService;
     private final TaskQueryDao queryDao;
+    private final LogQueryDao logQueryDao;
 
-    public TasksController(TaskService taskService, TaskQueryDao queryDao) {
+    public TasksController(TaskService taskService, TaskQueryDao queryDao, LogQueryDao logQueryDao) {
         this.taskService = taskService;
         this.queryDao = queryDao;
+        this.logQueryDao = logQueryDao;
     }
 
     @GetMapping
@@ -51,6 +60,18 @@ public class TasksController {
         return taskService.detail(id);
     }
 
+    /** Paged execution history: status filter (SUCCESS/FAILED/TIMEOUT), time window, runId. */
+    @GetMapping("/{id}/logs")
+    public LogPage logs(@PathVariable Long id,
+                        @RequestParam(defaultValue = "1") int page,
+                        @RequestParam(defaultValue = "10") int size,
+                        @RequestParam(required = false) String status,
+                        @RequestParam(required = false) LocalDateTime from,
+                        @RequestParam(required = false) LocalDateTime to,
+                        @RequestParam(required = false) String runId) {
+        return logQueryDao.page(id, status, from, to, runId, Math.max(1, page), size);
+    }
+
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasRole('ADMIN')")
@@ -60,8 +81,11 @@ public class TasksController {
 
     @PutMapping("/{id}")
     @PreAuthorize("hasRole('ADMIN')")
-    public TaskDto update(@PathVariable Long id, @RequestBody UpdateTaskRequest request) {
-        return TaskDto.fromModel(taskService.update(id, request));
+    public TaskDto update(@PathVariable Long id,
+                          @AuthenticationPrincipal AuthUser user,
+                          @RequestBody UpdateTaskRequest request) {
+        boolean resumeAfterSave = request.resumeAfterSave() != null && request.resumeAfterSave();
+        return TaskDto.fromModel(taskService.update(id, request, resumeAfterSave));
     }
 
     @PostMapping("/{id}/pause")
@@ -76,10 +100,20 @@ public class TasksController {
         return TaskDto.fromModel(taskService.resume(id));
     }
 
+    /**
+     * Run-now request. Returns REQUESTED + runId (the scheduler claims and a
+     * worker executes afterwards); the optional body carries a per-run
+     * parameter override. The effective parameters are secret-masked before
+     * they reach the row or the log.
+     */
     @PostMapping("/{id}/trigger")
     @PreAuthorize("hasRole('ADMIN')")
-    public TaskDto triggerNow(@PathVariable Long id) {
-        return TaskDto.fromModel(taskService.triggerNow(id));
+    public TriggerResponse triggerNow(@PathVariable Long id,
+                                      @AuthenticationPrincipal AuthUser user,
+                                      @RequestBody(required = false) TriggerTaskRequest request) {
+        String override = request == null ? null : request.parameters();
+        String requestedBy = user != null ? user.username() : null;
+        return taskService.triggerNow(id, override, requestedBy);
     }
 
     @DeleteMapping("/{id}")

@@ -5,6 +5,7 @@ import com.devhub.batch.api.dto.MonitorDtos.LogDto;
 import com.devhub.batch.api.dto.TaskDtos.CreateTaskRequest;
 import com.devhub.batch.api.dto.TaskDtos.TaskDetail;
 import com.devhub.batch.api.dto.TaskDtos.TaskDto;
+import com.devhub.batch.api.dto.TaskDtos.TriggerResponse;
 import com.devhub.batch.api.dto.TaskDtos.UpdateTaskRequest;
 import com.devhub.batch.core.model.ScheduledTask;
 import com.devhub.batch.core.repository.JdbcTaskRepository.RepositoryException;
@@ -14,14 +15,30 @@ import org.springframework.stereotype.Service;
 
 import com.devhub.batch.core.support.Times;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.UUID;
 
 /**
  * All writes flow through the core {@link TaskRepository}: schedule validation,
  * NEXT_RUN_AT planning (Y5) and status transitions stay owned by the engine.
  * The API never issues its own UPDATE against SYS_SCHEDULED_TASKS.
+ *
+ * Edit lifecycle (Pause → Edit → Resume):
+ *  - RUNNING  → locked (409): wait for the run to finish, then pause.
+ *  - SCHEDULED → pause first (409 with guidance): an edit must never silently
+ *    change the schedule of a task the scheduler is dispatching from.
+ *  - PAUSED → editable; the row stays PAUSED after save (no auto-resume).
+ *  - ERROR / TIMEOUT / DEAD → editable (they are not scheduled, nothing can
+ *    "silently" change); the fix usually requires editing before resume/pause.
+ *
+ * A schedule change re-plans NEXT_RUN_AT immediately (SCHEDULED and PAUSED via
+ * TaskRepository.updatePlannedNextRun), so resume never resurrects a stale
+ * next-run instant from the old cron/timezone.
  */
 @Service
 public class TaskService {
+
+    private static final DateTimeFormatter RUN_ID_FMT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
     private final TaskRepository repo;
     private final LogQueryDao logs;
@@ -53,6 +70,8 @@ public class TaskService {
         task.setDescription(r.description());
         task.setRequeueOnFailure(Boolean.TRUE.equals(r.requeueOnFailure()));
         task.setTimeoutSeconds(r.timeoutSeconds());
+        // Parameter defaults are validated and secret-masked before persistence.
+        task.setParameters(safeParams(r.parameters()));
         task.setStatus("SCHEDULED");
         try {
             return repo.save(task);
@@ -61,11 +80,23 @@ public class TaskService {
         }
     }
 
-    public ScheduledTask update(Long id, UpdateTaskRequest r) {
+    public ScheduledTask update(Long id, UpdateTaskRequest r, boolean resumeAfterSave) {
         ScheduledTask task = require(id);
-        if (task.getStatus() != null && "RUNNING".equals(task.getStatus())) {
-            throw ApiException.conflict("Không thể sửa task đang chạy (task is RUNNING — pause or wait first)");
+        String status = task.getStatus();
+        if ("RUNNING".equals(status)) {
+            throw ApiException.conflict("Không thể sửa task đang chạy — đợi lần chạy kết thúc (hoặc timeout) rồi tạm dừng/sửa. "
+                    + "(task is RUNNING — pause or wait first)");
         }
+        if ("SCHEDULED".equals(status)) {
+            throw ApiException.conflict("Task đang ở trạng thái Đã lên lịch — phải Tạm dừng trước khi sửa để tránh thay đổi "
+                    + "âm thầm lịch đang chạy. (pause before edit)");
+        }
+        boolean editable = "PAUSED".equals(status) || "ERROR".equals(status)
+                || "TIMEOUT".equals(status) || "DEAD".equals(status);
+        if (!editable) {
+            throw ApiException.conflict("Trạng thái " + status + " không cho phép sửa (not editable in status " + status + ")");
+        }
+
         if (r.functionCode() != null) task.setFunctionCode(r.functionCode());
         if (r.functionName() != null) task.setFunctionName(r.functionName());
         if (r.taskName() != null) task.setTaskName(required(r.taskName(), "taskName must not be blank"));
@@ -81,15 +112,22 @@ public class TaskService {
         if (r.description() != null) task.setDescription(r.description());
         if (r.requeueOnFailure() != null) task.setRequeueOnFailure(r.requeueOnFailure());
         if (r.timeoutSeconds() != null) task.setTimeoutSeconds(r.timeoutSeconds());
+        if (r.parameters() != null) task.setParameters(safeParams(r.parameters()));
         try {
+            // Status is intentionally NOT part of the request: a save keeps the
+            // task PAUSED (or in its ERROR/TIMEOUT/DEAD state) — only an explicit
+            // resume moves it back to SCHEDULED.
             repo.save(task);
         } catch (IllegalArgumentException invalid) {
             throw ApiException.badRequest(invalid.getMessage());
         }
-        // A schedule change invalidates the stored NEXT_RUN_AT — re-plan it while
-        // the row is SCHEDULED (updateNextRunAt is guarded by STATUS='SCHEDULED').
-        if ("SCHEDULED".equals(task.getStatus())) {
-            repo.updateNextRunAt(id, SchedulePlanner.initialNextRun(task, Times.nowUtc()));
+        // A schedule change invalidates the stored NEXT_RUN_AT — re-plan it for
+        // SCHEDULED and PAUSED rows so resume never uses the old cron's slot.
+        if ("SCHEDULED".equals(task.getStatus()) || "PAUSED".equals(task.getStatus())) {
+            repo.updatePlannedNextRun(id, SchedulePlanner.initialNextRun(task, Times.nowUtc()));
+        }
+        if (resumeAfterSave && "PAUSED".equals(task.getStatus())) {
+            return resume(id);
         }
         return require(id);
     }
@@ -116,15 +154,59 @@ public class TaskService {
         return require(id);
     }
 
-    /** Trigger now = move NEXT_RUN_AT to the current instant (Y5-safe: the
-     *  dispatch loop claims it atomically within one poll interval). */
-    public ScheduledTask triggerNow(Long id) {
+    /**
+     * Run-now request. STATUS of the response is REQUESTED — the scheduler must
+     * still claim the task and a worker must run it. The returned runId travels
+     * with the execution log (RUN_ID) and WebSocket events so the UI can follow
+     * exactly this run even when several triggers happen back to back.
+     */
+    public TriggerResponse triggerNow(Long id, String parametersOverride, String requestedBy) {
         ScheduledTask task = require(id);
         if (!"SCHEDULED".equals(task.getStatus())) {
-            throw ApiException.conflict("Chỉ trigger ngay được task ở trạng thái SCHEDULED (current: " + task.getStatus() + ")");
+            throw ApiException.conflict(switch (task.getStatus() == null ? "" : task.getStatus()) {
+                case "PAUSED" -> "Task đang Tạm dừng — cần Tiếp tục lịch chạy trước khi chạy ngay. (PAUSED)";
+                case "RUNNING" -> "Task đang chạy — đợi lần chạy hiện tại kết thúc rồi hẹn lịch/lần chạy kế tiếp. (RUNNING)";
+                case "STOPPED" -> "Task đã dừng hẳn — không thể chạy ngay. (STOPPED)";
+                case "DEAD" -> "Task đã hết lượt thử lại (DEAD) — kiểm tra lỗi, sửa cấu hình rồi chạy lại sau khi xử lý. (DEAD)";
+                default -> "Chỉ chạy ngay được task ở trạng thái SCHEDULED (current: " + task.getStatus() + ")";
+            });
         }
-        repo.updateNextRunAt(id, Times.nowUtc());
-        return require(id);
+        String effective;
+        try {
+            effective = safeParams(TaskParams.merge(task.getParameters(), parametersOverride));
+        } catch (IllegalArgumentException invalid) {
+            throw ApiException.badRequest(invalid.getMessage());
+        }
+        String runId = newRunId();
+        LocalDateTime now = Times.nowUtc();
+        boolean accepted = repo.requestManualRun(id, runId, now, requestedBy, effective);
+        if (!accepted) {
+            // Lost a race with the dispatch loop (task just claimed) — report honestly.
+            throw ApiException.conflict("Yêu cầu chưa được tiếp nhận: task vừa chuyển khỏi trạng thái SCHEDULED "
+                    + "(đang chạy hoặc đã tạm dừng). Vui lòng tải lại và thử lại.");
+        }
+        return new TriggerResponse(runId, task.getId(), task.getTaskName(), "REQUESTED", now,
+                "Đã nhận yêu cầu chạy — đang chờ scheduler tiếp nhận (poll " + runId + ")");
+    }
+
+    /** UTC "now" for the run-request stamp comes from the core clock. */
+    public LogDto logByRunId(Long taskId, String runId) {
+        return logs.findByRunId(taskId, runId);
+    }
+
+    /** Parameter contract violations surface as HTTP 400 with the field name. */
+    private static String safeParams(String raw) {
+        try {
+            return TaskParams.mask(TaskParams.normalize(raw, "parameters"));
+        } catch (IllegalArgumentException invalid) {
+            throw ApiException.badRequest(invalid.getMessage());
+        }
+    }
+
+    private String newRunId() {
+        // Wall-clock prefix (readable in the DB) + 12 hex chars of UUID —
+        // hex-only, fits VARCHAR(64), no JDK Base64 (CVE-2026-114938 policy).
+        return "R" + RUN_ID_FMT.format(Times.nowUtc()) + "-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
 
     public void delete(Long id) {

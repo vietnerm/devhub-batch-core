@@ -11,7 +11,10 @@ public final class MonitorDtos {
     public record LogDto(
             Long id, Long taskId, String taskName, String workerId, String status,
             String result, String errorMessage, LocalDateTime executedAt,
-            LocalDateTime startedAt, LocalDateTime finishedAt, Long durationMs) {}
+            LocalDateTime startedAt, LocalDateTime finishedAt, Long durationMs,
+            String runId, String triggerType, String parametersSnapshot) {}
+
+    public record LogPage(List<LogDto> items, long total, int page, int size) {}
 
     public record WorkerDto(
             String workerId, String ownerId, String ownerName, String machineName,
