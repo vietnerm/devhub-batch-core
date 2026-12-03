@@ -24,12 +24,25 @@ case "$BATCH_DB_PASSWORD" in
     exit 1 ;;
 esac
 
-# Escape thành SQL string literal an toàn trong cả hai chế độ
-# NO_BACKSLASH_ESCAPES: escape backslash TRƯỚC, nhân đôi single-quote SAU.
+# Escape thành SQL string literal. Nhân đôi single-quote an toàn trong CẢ HAI
+# sql_mode; escape backslash CHỈ đúng ở mode mặc định — dưới NO_BACKSLASH_ESCAPES
+# backslash là ký tự literal, escape nó sẽ sinh password KHÁC cấu hình
+# (manus review round 2). Mode được dò từ server trước khi CREATE USER; lib-mode
+# test preset sẵn BACKSLASH_ESCAPES để không cần server.
+if [ -z "${BACKSLASH_ESCAPES:-}" ]; then
+  SQL_MODE_NOW="$(mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -B \
+      -e "SELECT @@sql_mode" 2>/dev/null || true)"
+  case ",${SQL_MODE_NOW:-}," in
+    *",NO_BACKSLASH_ESCAPES,"*) BACKSLASH_ESCAPES=0 ;;
+    *) BACKSLASH_ESCAPES=1 ;;
+  esac
+fi
 sql_literal() {
   local s="$1"
-  s="${s//\\/\\\\}"   # \  -> \\
-  s="${s//\'/\'\'}"   # '  -> ''
+  if [ "${BACKSLASH_ESCAPES:-1}" = "1" ]; then
+    s="${s//\\/\\\\}"   # \  -> \\  (chỉ mode mặc định)
+  fi
+  s="${s//\'/\'\'}"     # '  -> ''  (cả hai mode)
   printf "'%s'" "$s"
 }
 

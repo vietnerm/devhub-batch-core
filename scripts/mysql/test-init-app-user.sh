@@ -24,6 +24,12 @@ assert_eq "'p''@ss\\\\!#'" "$(sql_literal "p'@ss\!#")" "kết hợp quote + back
 assert_eq "''"          "$(sql_literal '')"          "chuỗi rỗng -> literal rỗng an toàn"
 assert_eq "'ph%p@ss w0rd'" "$(sql_literal "ph%p@ss w0rd")" "password không có ký tự nguy hiểm giữ nguyên"
 
+# NO_BACKSLASH_ESCAPES (manus round 2): backslash là ký tự literal — escape nó
+# sẽ sinh password khác cấu hình. Mode được preset qua biến BACKSLASH_ESCAPES.
+assert_eq "'a\\b'"      "$(BACKSLASH_ESCAPES=0 sql_literal 'a\b')"    "NO_BACKSLASH_ESCAPES: backslash giữ nguyên"
+assert_eq "'a\\\\b'"    "$(BACKSLASH_ESCAPES=1 sql_literal 'a\b')"    "mode mặc định: backslash được escape"
+assert_eq "'p''@ss\\!#'" "$(BACKSLASH_ESCAPES=0 sql_literal "p'@ss\!#")" "NO_BACKSLASH_ESCAPES: quote nhân đôi, backslash giữ nguyên"
+
 # Validation: newline/tab phải bị từ chối, password rỗng/quá dài bị từ chối.
 assert_reject $'ab\ncd'   "password chứa newline"
 assert_reject $'ab\tcd'   "password chứa tab"
