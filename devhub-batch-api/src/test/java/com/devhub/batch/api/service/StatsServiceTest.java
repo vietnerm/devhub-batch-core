@@ -40,14 +40,15 @@ class StatsServiceTest {
         @Override public List<Object[]> executionRowsSince(LocalDateTime since) { return rawRows; }
     }
 
-    private static LocalDateTime windowStart(int hours) {
-        return Times.nowUtc().truncatedTo(ChronoUnit.HOURS).minusHours(hours - 1L);
-    }
-
     @Test
     void sqlPathBucketsMatchJavaPathBuckets() {
         int window = 48;
-        LocalDateTime since = windowStart(window);
+        // Mốc "hiện tại" cố định truyền vào service (overload timeline(hours,
+        // now)) — manus round 2: chạy sát ranh giờ XX:00, clock tick giữa lúc
+        // test tính label và lúc service đọc Times.nowUtc() nội bộ từng làm
+        // test flaky. Giờ đây cả setup lẫn service dùng chung một mốc.
+        LocalDateTime now = Times.nowUtc();
+        LocalDateTime since = now.truncatedTo(ChronoUnit.HOURS).minusHours(window - 1L);
         String l0 = LABEL.format(since);
         String l1 = LABEL.format(since.plusHours(1));
 
@@ -57,7 +58,7 @@ class StatsServiceTest {
                 Map.of("BUCKET", l0, "STATUS", "SUCCESS", "C", 5L),
                 Map.of("BUCKET", l0, "STATUS", "FAILED", "C", 2L),
                 Map.of("BUCKET", l1, "STATUS", "TIMEOUT", "C", 1L));
-        List<TimelinePoint> sqlPoints = new StatsService(null, sqlDao, null, null).timeline(window);
+        List<TimelinePoint> sqlPoints = new StatsService(null, sqlDao, null, null).timeline(window, now);
 
         FakeStatsDao javaDao = new FakeStatsDao();
         javaDao.rawRows = List.of(
@@ -66,7 +67,7 @@ class StatsServiceTest {
                 new Object[]{since, "SUCCESS"},
                 new Object[]{since, "FAILED"}, new Object[]{since, "FAILED"},
                 new Object[]{since.plusHours(1), "TIMEOUT"});
-        List<TimelinePoint> javaPoints = new StatsService(null, javaDao, null, null).timeline(window);
+        List<TimelinePoint> javaPoints = new StatsService(null, javaDao, null, null).timeline(window, now);
 
         // Hai đường phải cho cùng bucket (đây là "compare MySQL vs Java fallback").
         assertEquals(javaPoints, sqlPoints);
@@ -82,7 +83,7 @@ class StatsServiceTest {
     @Test
     void labelsCarryDateSoWideWindowsStayUnique() {
         FakeStatsDao dao = new FakeStatsDao();
-        List<TimelinePoint> points = new StatsService(null, dao, null, null).timeline(72);
+        List<TimelinePoint> points = new StatsService(null, dao, null, null).timeline(72, Times.nowUtc());
         assertEquals(72, points.size());
         // F-15: 72 nhãn phải đôi một khác nhau (nhãn HH:00 thuần chỉ có 24 giá trị).
         assertEquals(72, points.stream().map(TimelinePoint::hour).distinct().count());

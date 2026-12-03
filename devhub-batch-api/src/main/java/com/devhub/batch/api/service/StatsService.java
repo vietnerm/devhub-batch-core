@@ -64,8 +64,18 @@ public class StatsService {
     }
 
     public List<TimelinePoint> timeline(int hours) {
+        return timeline(hours, Times.nowUtc());
+    }
+
+    /**
+     * Overload cho test: mốc "hiện tại" truyền vào tường minh — test không còn
+     * phụ thuộc ranh giờ (manus review round 2: StatsServiceTest chạy sát
+     * XX:00 có thể flaky vì clock tick giữa lúc test tính since/label và lúc
+     * service đọc lại đồng hồ nội bộ). Production dùng {@link #timeline(int)}.
+     */
+    List<TimelinePoint> timeline(int hours, LocalDateTime nowUtc) {
         int window = Math.max(1, Math.min(72, hours));
-        LocalDateTime since = Times.nowUtc().truncatedTo(java.time.temporal.ChronoUnit.HOURS)
+        LocalDateTime since = nowUtc.truncatedTo(java.time.temporal.ChronoUnit.HOURS)
                 .minusHours(window - 1L);
 
         // Hour buckets: label -> mutable counters.
