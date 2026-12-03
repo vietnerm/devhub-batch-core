@@ -15,8 +15,8 @@ import java.util.Map;
 
 import static vn.io.devhub.flowsql.DataSet.params;
 
-/** Aggregations for the dashboard KPI + 24h timeline. Buckets are built in
- *  Java to stay portable across H2 (demo) and MySQL 8 (production). */
+/** Aggregations for the dashboard KPI + timeline. MySQL 8 (production): bucket
+ *  giờ tính trong SQL (F-09); H2 (demo): giữ đường phân nhóm Java. */
 @Repository
 public class StatsDao {
 
@@ -63,6 +63,19 @@ public class StatsDao {
             out.add(new Object[]{RowValues.asLocalDateTime(Rows.get(row, "EXECUTED_AT")), Rows.str(row, "STATUS")});
         }
         return out;
+    }
+
+    /** F-09: MySQL prod tính bucket giờ trong SQL — trả về {BUCKET, STATUS, C}. */
+    public boolean supportsSqlHourBuckets() {
+        return db.dbType() == vn.io.devhub.flowsql.DBType.MYSQL;
+    }
+
+    public List<Map<String, Object>> executionHourBucketsSince(LocalDateTime since) {
+        return db.query(
+                "SELECT DATE_FORMAT(EXECUTED_AT, '%Y-%m-%d %H:00') AS BUCKET, STATUS, COUNT(*) AS C "
+                + "FROM SYS_TASK_EXECUTION_LOGS WHERE EXECUTED_AT >= :since "
+                + "GROUP BY DATE_FORMAT(EXECUTED_AT, '%Y-%m-%d %H:00'), STATUS",
+                params("since", since));
     }
 
     public List<FailureTop> topFailures(LocalDateTime since, int limit) {

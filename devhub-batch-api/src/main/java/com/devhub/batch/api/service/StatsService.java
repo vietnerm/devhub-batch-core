@@ -10,6 +10,8 @@ import com.devhub.batch.api.dto.MonitorDtos.TimelinePoint;
 import org.springframework.stereotype.Service;
 
 import com.devhub.batch.core.support.Times;
+import vn.io.devhub.flowsql.Rows;
+
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -17,11 +19,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Dashboard KPI aggregation (H2-safe: buckets built in Java). */
+/** Dashboard KPI aggregation. MySQL prod: bucket giờ tính trong SQL (F-09);
+ *  H2 demo: giữ đường phân nhóm Java để giữ tính tương thích. */
 @Service
 public class StatsService {
 
-    private static final DateTimeFormatter HOUR_LABEL = DateTimeFormatter.ofPattern("HH:00");
+    // F-15: nhãn bucket phải mang ngày — nhãn HH:00 thuần trùng nhau khi
+    // window > 24h và làm số liệu các ngày sau cộng đè vào ngày trước.
+    private static final DateTimeFormatter TIMESTAMP_LABEL = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:00");
 
     private final TaskQueryDao tasks;
     private final StatsDao stats;
@@ -67,28 +72,45 @@ public class StatsService {
         Map<String, long[]> buckets = new LinkedHashMap<>();
         LocalDateTime cursor = since;
         for (int i = 0; i < window; i++) {
-            buckets.put(HOUR_LABEL.format(cursor), new long[4]); // success, failed, timeout, total
+            buckets.put(TIMESTAMP_LABEL.format(cursor), new long[4]); // success, failed, timeout, total
             cursor = cursor.plusHours(1);
         }
 
-        for (Object[] row : stats.executionRowsSince(since)) {
-            LocalDateTime executedAt = (LocalDateTime) row[0];
-            String status = (String) row[1];
-            long[] bucket = buckets.get(HOUR_LABEL.format(executedAt));
-            if (bucket == null) continue;
-            int slot = switch (status) {
-                case "SUCCESS", "COMPLETED" -> 0;
-                case "FAILED" -> 1;
-                case "TIMEOUT" -> 2;
-                default -> -1;
-            };
-            if (slot >= 0) bucket[slot]++;
-            bucket[3]++;
+        if (stats.supportsSqlHourBuckets()) {
+            // F-09: aggregation chạy trong MySQL, chỉ ~window×4 dòng quay về Java.
+            for (Map<String, Object> row : stats.executionHourBucketsSince(since)) {
+                long[] bucket = buckets.get(Rows.str(row, "BUCKET"));
+                if (bucket == null) continue;
+                int slot = slotOf(Rows.str(row, "STATUS"));
+                long count = Rows.getLong(row, "C", 0);
+                if (slot >= 0) bucket[slot] += count;
+                bucket[3] += count;
+            }
+        } else {
+            // H2 demo: buckets built in Java (bảng nhỏ, giữ tính tương thích).
+            for (Object[] row : stats.executionRowsSince(since)) {
+                LocalDateTime executedAt = (LocalDateTime) row[0];
+                String status = (String) row[1];
+                long[] bucket = buckets.get(TIMESTAMP_LABEL.format(executedAt));
+                if (bucket == null) continue;
+                int slot = slotOf(status);
+                if (slot >= 0) bucket[slot]++;
+                bucket[3]++;
+            }
         }
 
         List<TimelinePoint> points = new ArrayList<>();
         buckets.forEach((label, b) -> points.add(new TimelinePoint(label, b[0], b[1], b[2], b[3])));
         return points;
+    }
+
+    private static int slotOf(String status) {
+        return switch (status) {
+            case "SUCCESS", "COMPLETED" -> 0;
+            case "FAILED" -> 1;
+            case "TIMEOUT" -> 2;
+            default -> -1;
+        };
     }
 
     public com.devhub.batch.api.dto.MonitorDtos.LogDto latestFailure() {

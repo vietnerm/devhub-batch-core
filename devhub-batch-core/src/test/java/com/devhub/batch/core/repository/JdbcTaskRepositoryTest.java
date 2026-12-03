@@ -200,11 +200,28 @@ class JdbcTaskRepositoryTest {
         assertNotNull(reloaded.getLastTriggerAt());
 
         // A finished run consumes the trigger stamp (updateAfterRun clears it).
+        // F-07/G4: finalize chỉ ghi được khi row đang RUNNING — claim trước để
+        // đúng vòng đời chạy thật (TaskJob claim rồi mới finalize).
+        assertTrue(h2.repo().claimTask(id, "w-test", LocalDateTime.now().plusSeconds(3600)));
         h2.repo().updateAfterRun(id, triggerAt, triggerAt.plusMinutes(2), "SCHEDULED", 0);
         ScheduledTask afterRun = h2.repo().findById(id);
         assertNull(afterRun.getLastTriggerId());
         assertNull(afterRun.getLastTriggerType());
         assertNull(afterRun.getLastTriggerParams());
+    }
+
+    @Test
+    void updateAfterRunIsFencedByActiveClaim() {
+        // F-07/G4: sau khi claim bị leader thu hồi (row không còn RUNNING),
+        // finalize của worker zombie phải no-op — không ghi đè trạng thái đã
+        // được thu hồi (bản nhẹ của fencing, thay CLAIM_SEQ đầy đủ).
+        ScheduledTask saved = h2.repo().save(recurringTask("t-fence"));
+        long id = saved.getId();
+        assertTrue(h2.repo().claimTask(id, "w-zombie", LocalDateTime.now().plusSeconds(3600)));
+        h2.repo().markTaskTimeout(id, "leader", "recovered by leader", null);
+        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "SCHEDULED", 0);
+        ScheduledTask after = h2.repo().findById(id);
+        assertEquals("TIMEOUT", after.getStatus());
     }
 
     @Test

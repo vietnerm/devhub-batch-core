@@ -205,14 +205,21 @@ public class JdbcTaskRepository implements TaskRepository {
         // restore-ready state by dropping the one-shot pre-run snapshot too.
         String clearTrigger = "LAST_TRIGGER_ID=NULL, LAST_TRIGGER_TYPE=NULL, LAST_TRIGGER_AT=NULL, "
                 + "LAST_TRIGGERED_BY=NULL, LAST_TRIGGER_PARAMS=NULL, PRE_RUN_STATUS=NULL";
+        // F-07/G4: finalize chỉ hợp lệ khi caller vẫn giữ claim (row còn RUNNING).
+        // Sau khi TaskRecovery/leader thu hồi claim (row về TIMEOUT hoặc SCHEDULED),
+        // một worker zombie gọi updateAfterRun phải no-op thay vì ghi đè trạng thái
+        // vừa được thu hồi. Caller duy nhất trong prod là TaskJob.run — luôn chạy
+        // khi row đang ở RUNNING của chính nó.
         if (attemptCount != null) {
             String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS=:status, LAST_RUN_AT=:lastRun, NEXT_RUN_AT=:nextRun, "
-                    + "ATTEMPT_COUNT=:attemptCount, WORKER_ID=NULL, CLAIMED_AT=NULL, " + clearTrigger + " WHERE ID=:id";
+                    + "ATTEMPT_COUNT=:attemptCount, WORKER_ID=NULL, CLAIMED_AT=NULL, " + clearTrigger
+                    + " WHERE ID=:id AND STATUS='RUNNING'";
             executeUpdate(sql, params("status", status, "lastRun", lastRun, "nextRun", nextRun,
                     "attemptCount", attemptCount, "id", taskId));
         } else {
             String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS=:status, LAST_RUN_AT=:lastRun, NEXT_RUN_AT=:nextRun, "
-                    + "WORKER_ID=NULL, CLAIMED_AT=NULL, " + clearTrigger + " WHERE ID=:id";
+                    + "WORKER_ID=NULL, CLAIMED_AT=NULL, " + clearTrigger
+                    + " WHERE ID=:id AND STATUS='RUNNING'";
             executeUpdate(sql, params("status", status, "lastRun", lastRun, "nextRun", nextRun, "id", taskId));
         }
     }
@@ -353,22 +360,32 @@ public class JdbcTaskRepository implements TaskRepository {
                 + "RUN_ID,TRIGGER_TYPE,PARAMETERS_SNAPSHOT) "
                 + "VALUES (:taskId,:workerId,:status,:result,:errorMessage,:executedAt,:startedAt,:finishedAt,:durationMs,"
                 + ":runId,:triggerType,:parametersSnapshot)";
-        try {
-            db.execute(sql, params(
-                    "taskId", entry.getTaskId(),
-                    "workerId", entry.getWorkerId(),
-                    "status", entry.getStatus(),
-                    "result", entry.getResult(),
-                    "errorMessage", entry.getErrorMessage(),
-                    "executedAt", entry.getExecutedAt(),
-                    "startedAt", entry.getStartedAt(),
-                    "finishedAt", entry.getFinishedAt(),
-                    "durationMs", entry.getDurationMs() == null ? 0L : entry.getDurationMs(),
-                    "runId", entry.getRunId(),
-                    "triggerType", entry.getTriggerType(),
-                    "parametersSnapshot", entry.getParametersSnapshot()));
-        } catch (FlowSqlException e) {
-            log.error("saveExecutionLog failed: {}", e.getMessage());
+        // F-06: mất log = mất lịch sử chạy at-least-once — thử lại tối đa 3 lần
+        // trước khi từ bỏ (không ném: caller gồm leader tick/finally, không thể
+        // rollback); lỗi cuối vẫn ghi log.error để được cảnh báo qua giám sát.
+        for (int attempt = 1; ; attempt++) {
+            try {
+                db.execute(sql, params(
+                        "taskId", entry.getTaskId(),
+                        "workerId", entry.getWorkerId(),
+                        "status", entry.getStatus(),
+                        "result", entry.getResult(),
+                        "errorMessage", entry.getErrorMessage(),
+                        "executedAt", entry.getExecutedAt(),
+                        "startedAt", entry.getStartedAt(),
+                        "finishedAt", entry.getFinishedAt(),
+                        "durationMs", entry.getDurationMs() == null ? 0L : entry.getDurationMs(),
+                        "runId", entry.getRunId(),
+                        "triggerType", entry.getTriggerType(),
+                        "parametersSnapshot", entry.getParametersSnapshot()));
+                return;
+            } catch (FlowSqlException e) {
+                if (attempt >= 3) {
+                    log.error("saveExecutionLog failed after {} attempts: {}", attempt, e.getMessage());
+                    return;
+                }
+                log.warn("saveExecutionLog retry #{}: {}", attempt, e.getMessage());
+            }
         }
     }
 
@@ -382,7 +399,19 @@ public class JdbcTaskRepository implements TaskRepository {
 
     @Override
     public void purgeLogsBefore(LocalDateTime before) {
-        executeUpdate("DELETE FROM SYS_TASK_EXECUTION_LOGS WHERE EXECUTED_AT < :before", params("before", before));
+        // F-04: purge theo slice LIMIT 2000 dòng/lượt để không tạo transaction
+        // dài giữ undo/gap lock cả cửa sổ retention (B2 trong báo cáo); leader
+        // tick chạy lại mỗi giờ nên phần dư được tiếp tục ở tick sau.
+        final int batch = 2000;
+        int deleted, passes = 0;
+        do {
+            deleted = executeUpdate("DELETE FROM SYS_TASK_EXECUTION_LOGS WHERE EXECUTED_AT < :before LIMIT :batch",
+                    params("before", before, "batch", batch));
+            passes++;
+        } while (deleted >= batch && passes < 1000);
+        if (deleted >= batch && passes >= 1000) {
+            log.warn("purgeLogsBefore did not finish in {} passes; continuing next tick", passes);
+        }
     }
 
     /* ---------- Worker registry ---------- */
@@ -471,9 +500,9 @@ public class JdbcTaskRepository implements TaskRepository {
                 "heartbeatAt", heartbeatAt);
     }
 
-    private void executeUpdate(String sql, Map<String, Object> p) {
+    private int executeUpdate(String sql, Map<String, Object> p) {
         try {
-            db.execute(sql, p);
+            return db.execute(sql, p);
         } catch (FlowSqlException e) {
             throw new RepositoryException("Update failed: " + sql, e);
         }
