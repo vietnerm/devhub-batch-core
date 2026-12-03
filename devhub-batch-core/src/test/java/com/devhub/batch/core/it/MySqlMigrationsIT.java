@@ -17,6 +17,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -160,6 +161,69 @@ class MySqlMigrationsIT {
             repo.updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2),
                     "COMPLETED", 0, "it-w-a", newToken);
             assertEquals("COMPLETED", repo.findById(id).getStatus());
+        }
+    }
+
+    @Test
+    void statsAggregationAndDueTaskExplainOnRealMySQL() {
+        // Manus review round 2: SQL aggregation giờ (F-09) và hiệu quả index
+        // due-task (G1) phải được kiểm chứng trên MySQL thật, không chỉ H2.
+        try (DataSet db = dataSet()) {
+            new DatabaseMigrator(db).migrate();
+            TaskRepository repo = new JdbcTaskRepository(db);
+
+            ScheduledTask task = new ScheduledTask();
+            task.setTaskName("it_stats_explain");
+            task.setBeanClass(NoopRunner.class.getName());
+            task.setScheduleType(ScheduleValidator.RECURRING);
+            task.setCronExpression("0 */2 * * * *");
+            task.setStatus("SCHEDULED");
+            task.setPriority(5);
+            task.setDescription("IT stats aggregation + EXPLAIN");
+            task = repo.save(task);
+            repo.updateNextRunAt(task.getId(), LocalDateTime.now().minusSeconds(5));
+
+            LocalDateTime hour = LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.HOURS)
+                    .minusHours(1);
+            repo.saveExecutionLog(task.getId(), "it-w", "SUCCESS", "ok", null,
+                    hour, hour.plusMinutes(1), 60_000);
+            repo.saveExecutionLog(task.getId(), "it-w", "FAILED", null, "boom",
+                    hour, hour.plusMinutes(1), 30_000);
+            repo.saveExecutionLog(task.getId(), "it-w", "SUCCESS", "ok", null,
+                    hour, hour.plusMinutes(1), 45_000);
+
+            // F-09 — SQL aggregation thật: bucket giờ + đếm theo STATUS.
+            List<Map<String, Object>> buckets = db.query(
+                    "SELECT DATE_FORMAT(EXECUTED_AT, '%Y-%m-%d %H:00') AS BUCKET, STATUS, COUNT(*) AS C "
+                            + "FROM SYS_TASK_EXECUTION_LOGS WHERE EXECUTED_AT >= :since "
+                            + "GROUP BY DATE_FORMAT(EXECUTED_AT, '%Y-%m-%d %H:00'), STATUS",
+                    Map.of("since", hour));
+            assertEquals(2, buckets.size(), "1 giờ × 2 status = 2 bucket rows");
+            long success = 0;
+            long failed = 0;
+            for (Map<String, Object> row : buckets) {
+                if ("SUCCESS".equals(String.valueOf(row.get("status")))) {
+                    success = ((Number) row.get("c")).longValue();
+                }
+                if ("FAILED".equals(String.valueOf(row.get("status")))) {
+                    failed = ((Number) row.get("c")).longValue();
+                }
+            }
+            assertEquals(2, success);
+            assertEquals(1, failed);
+
+            // G1 — EXPLAIN findDueTasks: phải chọn IDX_TASKS_DUE, không filesort.
+            List<Map<String, Object>> explain = db.query(
+                    "EXPLAIN SELECT * FROM SYS_SCHEDULED_TASKS WHERE STATUS = 'SCHEDULED' "
+                            + "AND NEXT_RUN_AT IS NOT NULL AND NEXT_RUN_AT <= :due "
+                            + "ORDER BY PRIORITY DESC, NEXT_RUN_AT ASC LIMIT 5",
+                    Map.of("due", LocalDateTime.now()));
+            assertEquals(1, explain.size());
+            assertEquals("IDX_TASKS_DUE", String.valueOf(explain.get(0).get("key")),
+                    "EXPLAIN phải chọn IDX_TASKS_DUE trên MySQL thật");
+            String extra = String.valueOf(explain.get(0).get("extra"));
+            assertTrue(!extra.toLowerCase().contains("filesort"),
+                    "ORDER BY (PRIORITY DESC, NEXT_RUN_AT ASC) phải đi theo index, không filesort");
         }
     }
 }
