@@ -187,7 +187,7 @@ public class TaskJob implements Runnable {
             } else {
                 nextStatus = "ERROR";
             }
-            repo.updateAfterRun(taskId, finished, nextRun, nextStatus, newAttempt);
+            repo.updateAfterRun(taskId, finished, nextRun, nextStatus, newAttempt, workerId);
 
             span.setAttribute("devhub.batch.status", nextStatus);
             span.setAttribute("devhub.outcome", success ? "success" : "server_error");

@@ -41,6 +41,8 @@ class DemoTaskTopUpTest {
             statusUpdates.add(taskId);
         }
         @Override public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status) { }
+        @Override public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun,
+                                             String status, Integer attemptCount, String workerId) { }
         @Override public void updateNextRunAt(Long taskId, LocalDateTime nextRunAt) { }
         @Override public void updatePlannedNextRun(Long taskId, LocalDateTime nextRunAtUtc) { }
         @Override public void delete(Long taskId) { rows.remove(taskId); }

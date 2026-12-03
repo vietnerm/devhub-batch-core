@@ -26,9 +26,12 @@ services:
     environment:
       SPRING_PROFILES_ACTIVE: mysql
       DB_URL: jdbc:mysql://mysql:3306/devhub_rbac?sslMode=REQUIRED&allowPublicKeyRetrieval=true
-      # F-11: ứng dụng chạy bằng user least-privilege (không root, không DDL —
-      # migration do core DatabaseMigrator thực hiện trên chính user này khi
-      # BATCH_MIGRATE_ON_STARTUP=true; nếu muốn tách, đặt user migration riêng).
+      # F-11 (PR #12 review fix 2): batch_app có DML + DDL scope trong schema
+      # devhub_rbac (không root, không cross-db) — đủ cho core DatabaseMigrator
+      # tự chạy migration khi BATCH_MIGRATE_ON_STARTUP=true (mặc định).
+      # DML-only thuần: đặt BATCH_MIGRATE_ON_STARTUP=false, chạy migration
+      # out-of-band bằng user DDL riêng. Volume CŨ (datadir đã có dữ liệu)
+      # bỏ qua init script — cấp quyền theo scripts/mysql/README.md.
       DB_USERNAME: batch_app
       BATCH_DB_PASSWORD: ${BATCH_DB_PASSWORD:?set BATCH_DB_PASSWORD in .env}
       BATCH_API_ADMIN_PASSWORD: ${BATCH_API_ADMIN_PASSWORD:?set BATCH_API_ADMIN_PASSWORD in .env}

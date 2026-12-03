@@ -1,0 +1,40 @@
+#!/bin/bash
+# Test cho sql_literal + validation trong init-app-user.sh (PR #12 review fix 3).
+set -uo pipefail
+DIR="$(cd "$(dirname "$0")" && pwd)"
+FAIL=0
+
+assert_eq() {
+  if [ "$1" = "$2" ]; then echo "PASS: $3"
+  else echo "FAIL: $3 — expected [$1] got [$2]"; FAIL=1; fi
+}
+assert_reject() {
+  if MYSQL_ROOT_PASSWORD=dummy BATCH_DB_PASSWORD="$1" bash "$DIR/init-app-user.sh" >/dev/null 2>&1; then
+    echo "FAIL: phải bị từ chối — $2"; FAIL=1
+  else echo "PASS: từ chối đúng — $2"; fi
+}
+
+# Lib mode: chỉ lấy hàm sql_literal, không gọi mysql.
+MYSQL_ROOT_PASSWORD=dummy BATCH_DB_PASSWORD=dummy INIT_APP_USER_LIB=1 \
+  source "$DIR/init-app-user.sh"
+
+assert_eq "'abc''123'"  "$(sql_literal "abc'123")"   "single-quote được nhân đôi"
+assert_eq "'a\\\\b'"    "$(sql_literal 'a\b')"       "backslash được escape"
+assert_eq "'p''@ss\\\\!#'" "$(sql_literal "p'@ss\!#")" "kết hợp quote + backslash + ký tự đặc biệt"
+assert_eq "''"          "$(sql_literal '')"          "chuỗi rỗng -> literal rỗng an toàn"
+assert_eq "'ph%p@ss w0rd'" "$(sql_literal "ph%p@ss w0rd")" "password không có ký tự nguy hiểm giữ nguyên"
+
+# Validation: newline/tab phải bị từ chối, password rỗng/quá dài bị từ chối.
+assert_reject $'ab\ncd'   "password chứa newline"
+assert_reject $'ab\tcd'   "password chứa tab"
+assert_reject ""          "password rỗng"
+LONGPASS=$(printf 'x%.0s' $(seq 1 129))
+assert_reject "$LONGPASS" "password > 128 ký tự"
+
+# Happy path qua lib-mode (không đụng mysql): script đi tới được điểm lib-exit.
+MYSQL_ROOT_PASSWORD=dummy BATCH_DB_PASSWORD="ok-pass'with\\quote" \
+  INIT_APP_USER_LIB=1 bash "$DIR/init-app-user.sh" >/dev/null 2>&1 \
+  && echo "PASS: password phức tạp đi qua validation" \
+  || { echo "FAIL: password phức tạp bị chặn oan"; FAIL=1; }
+
+if [ "$FAIL" -eq 0 ]; then echo "== TẤT CẢ PASS =="; else echo "== CÓ TEST FAIL =="; exit 1; fi

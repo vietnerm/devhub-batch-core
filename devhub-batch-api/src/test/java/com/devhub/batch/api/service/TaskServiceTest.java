@@ -49,6 +49,8 @@ class TaskServiceTest {
 
         @Override public void updateStatus(Long taskId, String status) { rows.get(taskId).setStatus(status); }
         @Override public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status) { }
+        @Override public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun,
+                                             String status, Integer attemptCount, String workerId) { }
         @Override public void updateNextRunAt(Long taskId, LocalDateTime nextRunAt) {
             ScheduledTask t = rows.get(taskId);
             if ("SCHEDULED".equals(t.getStatus())) t.setNextRunAt(nextRunAt);

@@ -111,6 +111,14 @@ class Db:
         rs = self.rows(sql, params)
         return next(iter(rs[0].values()), None) if rs else None
 
+    def show_value(self, sql, params=None):
+        """Giá trị cột Value của SHOW GLOBAL STATUS / SHOW VARIABLES.
+        scalar() KHÔNG dùng được cho SHOW: key Variable_name đứng trước Value
+        trong hàng, next(iter(values)) trả về tên biến chứ không phải số
+        (PR #12 review fix 4)."""
+        rs = self.rows(sql, params)
+        return rs[0].get("value") if rs else None
+
     def execute(self, sql, params=None):
         with self.conn.cursor() as cur:
             affected = cur.execute(sql, params or ())
@@ -278,11 +286,18 @@ def check_c05_zombie_claims(db, cfg, fix=False):
         for r in rows:
             if int(r.get("requeue_on_failure") or 0) == 1:
                 continue
+            # PR #12 review fix 5: UPDATE tự revalidate lại điều kiện staleness
+            # ngay trong WHERE — dòng được leader thu hồi + worker khác claim
+            # lại (hoặc heartbeat làm mới claim) giữa lúc SELECT và UPDATE sẽ
+            # không khớp predicate nữa => affected=0, không đè phiên sống.
             fixed += db.execute(
                 "UPDATE SYS_SCHEDULED_TASKS SET STATUS='TIMEOUT', CLAIMED_AT=NULL, "
                 "LAST_TRIGGER_ID=NULL, LAST_TRIGGER_TYPE=NULL, LAST_TRIGGER_AT=NULL, "
                 "LAST_TRIGGERED_BY=NULL, LAST_TRIGGER_PARAMS=NULL, PRE_RUN_STATUS=NULL "
-                "WHERE ID=%s AND STATUS='RUNNING'", (r["id"],))
+                "WHERE ID=%s AND STATUS='RUNNING' AND REQUEUE_ON_FAILURE=0 "
+                "AND (WORKER_ID IS NULL OR WORKER_ID = %s) "
+                "AND CLAIMED_AT < UTC_TIMESTAMP() - INTERVAL TIMEOUT_SECONDS SECOND",
+                (r["id"], r.get("worker_id"),))
         f.recommendation += f" [ĐÃ FIX: {fixed} dòng → TIMEOUT]"
         f.evidence["fixed"] = fixed
     return [f]
@@ -333,9 +348,9 @@ def check_c07_workers(db, cfg):
 def check_c08_connections_locks(db, cfg):
     """C08 — connection pressure + giao dịch dài + chờ khóa (F-11, pool)."""
     out = []
-    thr_c = int(db.scalar("SHOW GLOBAL STATUS LIKE 'Threads_connected'") or 0)
-    thr_r = int(db.scalar("SHOW GLOBAL STATUS LIKE 'Threads_running'") or 0)
-    max_c = int(db.scalar("SHOW VARIABLES LIKE 'max_connections'") or 0)
+    thr_c = int(db.show_value("SHOW GLOBAL STATUS LIKE 'Threads_connected'") or 0)
+    thr_r = int(db.show_value("SHOW GLOBAL STATUS LIKE 'Threads_running'") or 0)
+    max_c = int(db.show_value("SHOW VARIABLES LIKE 'max_connections'") or 0)
     pct = thr_c * 100.0 / max_c if max_c else 0
     ev = {"threads_connected": thr_c, "threads_running": thr_r, "max_connections": max_c}
     out.append(Finding("C08", "F-11", "Kết nối MySQL", "WARN" if pct > 80 else "OK",

@@ -128,7 +128,7 @@ class JdbcTaskRepositoryTest {
         long id = saved.getId();
         assertTrue(h2.repo().claimTask(id, "w1", LocalDateTime.now().plusSeconds(3600)));
         LocalDateTime finished = LocalDateTime.now();
-        h2.repo().updateAfterRun(id, finished, null, "COMPLETED");
+        h2.repo().updateAfterRun(id, finished, null, "COMPLETED", null, "w1");
         assertEquals("COMPLETED", h2.queryString("SELECT STATUS FROM SYS_SCHEDULED_TASKS WHERE ID=" + id));
         assertNull(h2.queryString("SELECT WORKER_ID FROM SYS_SCHEDULED_TASKS WHERE ID=" + id));
         assertNull(h2.queryString("SELECT CLAIMED_AT FROM SYS_SCHEDULED_TASKS WHERE ID=" + id));
@@ -200,10 +200,10 @@ class JdbcTaskRepositoryTest {
         assertNotNull(reloaded.getLastTriggerAt());
 
         // A finished run consumes the trigger stamp (updateAfterRun clears it).
-        // F-07/G4: finalize chỉ ghi được khi row đang RUNNING — claim trước để
-        // đúng vòng đời chạy thật (TaskJob claim rồi mới finalize).
+        // F-07/G4: finalize chỉ ghi được khi row RUNNING của chính worker —
+        // claim trước để đúng vòng đời chạy thật (TaskJob claim rồi mới finalize).
         assertTrue(h2.repo().claimTask(id, "w-test", LocalDateTime.now().plusSeconds(3600)));
-        h2.repo().updateAfterRun(id, triggerAt, triggerAt.plusMinutes(2), "SCHEDULED", 0);
+        h2.repo().updateAfterRun(id, triggerAt, triggerAt.plusMinutes(2), "SCHEDULED", 0, "w-test");
         ScheduledTask afterRun = h2.repo().findById(id);
         assertNull(afterRun.getLastTriggerId());
         assertNull(afterRun.getLastTriggerType());
@@ -219,9 +219,34 @@ class JdbcTaskRepositoryTest {
         long id = saved.getId();
         assertTrue(h2.repo().claimTask(id, "w-zombie", LocalDateTime.now().plusSeconds(3600)));
         h2.repo().markTaskTimeout(id, "leader", "recovered by leader", null);
-        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "SCHEDULED", 0);
+        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "SCHEDULED", 0, "w-zombie");
         ScheduledTask after = h2.repo().findById(id);
         assertEquals("TIMEOUT", after.getStatus());
+    }
+
+    @Test
+    void lateFinalizeFromRecoveredWorkerDoesNotStompNewClaim() {
+        // F-07/G4 (PR #12 review fix 1): kịch bản A → recovery/requeue → B claim
+        // → A finalize trễ. Finalize của A phải no-op: không đè trạng thái,
+        // không xoá claim (WORKER_ID/CLAIMED_AT) của phiên RUNNING đang sống của B.
+        ScheduledTask saved = h2.repo().save(recurringTask("t-stomp"));
+        long id = saved.getId();
+        LocalDateTime bClaimedAt = LocalDateTime.now();
+        assertTrue(h2.repo().claimTask(id, "w-a", bClaimedAt));
+        // Leader thu hồi theo ngữ nghĩa requeue (TaskRecovery): về SCHEDULED.
+        h2.repo().markTaskTimeout(id, "leader", "recovered", bClaimedAt.plusMinutes(1));
+        assertEquals("SCHEDULED", h2.repo().findById(id).getStatus());
+        // B claim lại — row RUNNING lần hai với claim mới.
+        assertTrue(h2.repo().claimTask(id, "w-b", LocalDateTime.now()));
+        // A finalize trễ, đúng WORKER_ID của A: phải bị fence chặn.
+        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "SCHEDULED", 0, "w-a");
+        ScheduledTask after = h2.repo().findById(id);
+        assertEquals("RUNNING", after.getStatus());
+        assertEquals("w-b", after.getWorkerId());
+        assertNotNull(after.getClaimedAt());
+        // B finalize đúng claim của mình: vẫn ghi được bình thường.
+        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "COMPLETED", 0, "w-b");
+        assertEquals("COMPLETED", h2.repo().findById(id).getStatus());
     }
 
     @Test

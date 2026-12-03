@@ -16,15 +16,31 @@ public interface TaskRepository {
     ScheduledTask findById(Long id);
     ScheduledTask save(ScheduledTask task);
     void updateStatus(Long taskId, String status);
-    void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status);
+    /**
+     * Finalize a finished run: persist last/next run and clear the claim.
+     *
+     * F-07/G4 (PR #12 review fix 1): finalize chỉ ghi được khi row còn
+     * STATUS='RUNNING' VÀ — khi workerId được truyền — claim của chính worker
+     * đó. Worker A bị leader thu hồi rồi worker B claim lại: finalize trễ của
+     * A (guard WORKER_ID=A) no-op thay vì xoá claim của B hay đè trạng thái.
+     * Truyền workerId=null chỉ dành cho test/legacy — khi đó chỉ còn fence
+     * STATUS='RUNNING'.
+     */
+    default void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status) {
+        updateAfterRun(taskId, lastRun, nextRun, status, null, null);
+    }
 
     /**
      * Same as above, also persisting the dead-letter counter. attemptCount null
      * keeps the current ATTEMPT_COUNT; 0 resets it after a success.
      */
     default void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status, Integer attemptCount) {
-        updateAfterRun(taskId, lastRun, nextRun, status);
+        updateAfterRun(taskId, lastRun, nextRun, status, attemptCount, null);
     }
+
+    /** Canonical form: attemptCount + worker identity claim guard (see above). */
+    void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status,
+                        Integer attemptCount, String workerId);
     /** Leader-only: move an unclaimed, overdue task forward per its misfire policy. */
     void updateNextRunAt(Long taskId, LocalDateTime nextRunAt);
     void delete(Long taskId);

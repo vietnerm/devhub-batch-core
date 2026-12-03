@@ -194,33 +194,37 @@ public class JdbcTaskRepository implements TaskRepository {
     }
 
     @Override
-    public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status) {
-        updateAfterRun(taskId, lastRun, nextRun, status, null);
-    }
-
-    @Override
-    public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status, Integer attemptCount) {
+    public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status,
+                               Integer attemptCount, String workerId) {
         // The finished run consumed its run request: clear the trigger stamp so
         // the board stops flagging the task as a pending/active manual run, and
         // restore-ready state by dropping the one-shot pre-run snapshot too.
         String clearTrigger = "LAST_TRIGGER_ID=NULL, LAST_TRIGGER_TYPE=NULL, LAST_TRIGGER_AT=NULL, "
                 + "LAST_TRIGGERED_BY=NULL, LAST_TRIGGER_PARAMS=NULL, PRE_RUN_STATUS=NULL";
-        // F-07/G4: finalize chỉ hợp lệ khi caller vẫn giữ claim (row còn RUNNING).
-        // Sau khi TaskRecovery/leader thu hồi claim (row về TIMEOUT hoặc SCHEDULED),
-        // một worker zombie gọi updateAfterRun phải no-op thay vì ghi đè trạng thái
-        // vừa được thu hồi. Caller duy nhất trong prod là TaskJob.run — luôn chạy
-        // khi row đang ở RUNNING của chính nó.
+        // F-07/G4 (PR #12 review fix 1): finalize chỉ hợp lệ khi caller vẫn giữ
+        // claim — row phải còn RUNNING và (khi có workerId) claim của chính nó.
+        // Worker A bị leader thu hồi rồi worker B claim lại: finalize trễ của A
+        // phải no-op, không được xoá WORKER_ID/CLAIMED_AT hay đè trạng thái
+        // phiên RUNNING của B. workerId null (test/legacy) = fence STATUS thôi.
+        boolean identityKnown = workerId != null && !workerId.isBlank();
+        String claimGuard = identityKnown ? " AND WORKER_ID=:workerId" : "";
         if (attemptCount != null) {
             String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS=:status, LAST_RUN_AT=:lastRun, NEXT_RUN_AT=:nextRun, "
                     + "ATTEMPT_COUNT=:attemptCount, WORKER_ID=NULL, CLAIMED_AT=NULL, " + clearTrigger
-                    + " WHERE ID=:id AND STATUS='RUNNING'";
-            executeUpdate(sql, params("status", status, "lastRun", lastRun, "nextRun", nextRun,
-                    "attemptCount", attemptCount, "id", taskId));
+                    + " WHERE ID=:id AND STATUS='RUNNING'" + claimGuard;
+            executeUpdate(sql, identityKnown
+                    ? params("status", status, "lastRun", lastRun, "nextRun", nextRun,
+                            "attemptCount", attemptCount, "id", taskId, "workerId", workerId)
+                    : params("status", status, "lastRun", lastRun, "nextRun", nextRun,
+                            "attemptCount", attemptCount, "id", taskId));
         } else {
             String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS=:status, LAST_RUN_AT=:lastRun, NEXT_RUN_AT=:nextRun, "
                     + "WORKER_ID=NULL, CLAIMED_AT=NULL, " + clearTrigger
-                    + " WHERE ID=:id AND STATUS='RUNNING'";
-            executeUpdate(sql, params("status", status, "lastRun", lastRun, "nextRun", nextRun, "id", taskId));
+                    + " WHERE ID=:id AND STATUS='RUNNING'" + claimGuard;
+            executeUpdate(sql, identityKnown
+                    ? params("status", status, "lastRun", lastRun, "nextRun", nextRun,
+                            "id", taskId, "workerId", workerId)
+                    : params("status", status, "lastRun", lastRun, "nextRun", nextRun, "id", taskId));
         }
     }
 
