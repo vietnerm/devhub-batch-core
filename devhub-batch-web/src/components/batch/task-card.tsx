@@ -7,6 +7,7 @@ import { fmtDateTime, fmtRelative } from "@/lib/batch-format";
 import { MANUAL_RUN_TOKEN, cnChip, statusToken } from "@/lib/status-token";
 import type { TaskDto } from "@/lib/batch-types";
 import { useI18n } from "@/lib/i18n";
+import { HealthBadge } from "./health-panel";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -129,14 +130,19 @@ export function TaskCard({ task, isAdmin, selected, watched, onToggleWatch, onSe
         </p>
       )}
 
-      <div className="mt-2.5 border-t border-dashed border-stone-100 pt-2">
-        <div className="flex items-center gap-1.5 text-xs text-stone-500">
-          {task.scheduleType === "ONCE" ? (
-            <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-          ) : (
-            <Clock className="h-3.5 w-3.5 shrink-0" />
+      <div className="mt-2 border-t border-dashed border-stone-100 pt-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs text-stone-500">
+            {task.scheduleType === "ONCE" ? (
+              <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <Clock className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="font-mono">{task.cronExpression ?? (task.scheduledTime ? fmtDateTime(task.scheduledTime) : "—")}</span>
+          </div>
+          {task.healthScore !== null && (
+            <HealthBadge score={task.healthScore} level={task.healthLevel} compact />
           )}
-          <span className="font-mono">{task.cronExpression ?? (task.scheduledTime ? fmtDateTime(task.scheduledTime) : "—")}</span>
         </div>
         <p className="mt-1 text-[11px] text-muted-foreground">
           Lần chạy gần nhất: {task.lastRunAt ? fmtRelative(task.lastRunAt) : "chưa từng chạy"}

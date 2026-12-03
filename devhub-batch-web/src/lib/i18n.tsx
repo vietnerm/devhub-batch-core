@@ -65,6 +65,27 @@ const vi = {
   "toast.watchRemoved": "Đã bỏ theo dõi",
   "toast.watchAddFailed": "Không thể thêm theo dõi",
   "toast.watchRemoveFailed": "Không thể bỏ theo dõi",
+
+  /* Task Health Score */
+  "health.title": "Sức khỏe task",
+  "health.badge.title": "Điểm sức khỏe {{score}}/100 — {{level}}",
+  "health.level.HEALTHY": "Khỏe mạnh",
+  "health.level.DEGRADED": "Suy giảm",
+  "health.level.CRITICAL": "Nghiêm trọng",
+  "health.level.UNKNOWN": "Chưa có dữ liệu",
+  "health.noData": "Task chưa có lần chạy terminal nào — điểm sức khỏe xuất hiện sau lần chạy đầu.",
+  "health.factors.successRate": "Tỷ lệ thành công",
+  "health.factors.avgDuration": "Thời lượng TB",
+  "health.factors.slowdown": "Chậm dần so với nền cũ",
+  "health.factors.lastFailure": "Lần lỗi gần nhất",
+  "health.factors.runsWindow": "Lần chạy phân tích (tối đa 10)",
+  "health.recentRunsTitle": "10 lần chạy gần nhất",
+  "health.suggestion.STATUS_ERROR": "Task đang ở trạng thái lỗi — xử lý nguyên nhân rồi dùng “Kích hoạt lại lịch” để quay về SCHEDULED.",
+  "health.suggestion.HIGH_FAILURE_RATE": "Tỷ lệ thất bại cao — mở log các lần chạy FAILED gần nhất để tìm nguyên nhân.",
+  "health.suggestion.DURATION_SLOWDOWN": "Thời gian chạy tăng {{pct}}% so với nền cũ — kiểm tra hiệu năng worker hoặc ngưỡng timeout.",
+  "health.suggestion.ALL_GOOD": "Các yếu tố sức khỏe đều trong ngưỡng bình thường.",
+  "health.loadFailed": "Không tải được điểm sức khỏe",
+  "health.scoreRange": "Thang điểm 0–100: success rate chiếm 80%, độ ổn định thời lượng chạy chiếm 20%.",
 } as const;
 
 export type I18nKey = keyof typeof vi;
@@ -120,6 +141,27 @@ const en: Record<I18nKey, string> = {
   "toast.watchRemoved": "Unwatched",
   "toast.watchAddFailed": "Cannot add to watchlist",
   "toast.watchRemoveFailed": "Cannot unwatch",
+
+  /* Task Health Score */
+  "health.title": "Task health",
+  "health.badge.title": "Health score {{score}}/100 — {{level}}",
+  "health.level.HEALTHY": "Healthy",
+  "health.level.DEGRADED": "Degrading",
+  "health.level.CRITICAL": "Critical",
+  "health.level.UNKNOWN": "No data",
+  "health.noData": "No terminal runs yet — the score appears after the first run.",
+  "health.factors.successRate": "Success rate",
+  "health.factors.avgDuration": "Avg duration",
+  "health.factors.slowdown": "Slowdown vs baseline",
+  "health.factors.lastFailure": "Last failure",
+  "health.factors.runsWindow": "Runs analyzed (max 10)",
+  "health.recentRunsTitle": "Last 10 runs",
+  "health.suggestion.STATUS_ERROR": "Task is in an error state — fix the cause then use “Reactivate” to return to SCHEDULED.",
+  "health.suggestion.HIGH_FAILURE_RATE": "High failure rate — open the recent FAILED logs to find the root cause.",
+  "health.suggestion.DURATION_SLOWDOWN": "Run duration increased {{pct}}% vs the old baseline — check worker performance or the timeout.",
+  "health.suggestion.ALL_GOOD": "All health factors are within normal thresholds.",
+  "health.loadFailed": "Failed to load the health score",
+  "health.scoreRange": "Scale 0–100: success rate counts 80%, duration stability counts 20%.",
 };
 
 const DICTS: Record<Lang, Record<I18nKey, string>> = { vi, en };

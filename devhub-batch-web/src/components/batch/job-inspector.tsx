@@ -36,6 +36,8 @@ import {
 import { statusToken } from "@/lib/status-token";
 import type { LogDto, LogPage, TaskDetail } from "@/lib/batch-types";
 import type { RunTrackingState } from "@/hooks/use-run-tracking";
+import { useTaskHealth } from "@/hooks/use-task-health";
+import { HealthPanel, RunStrip } from "./health-panel";
 import { StatusChip, type TaskAction } from "./task-card";
 
 type JobInspectorProps = {
@@ -142,7 +144,12 @@ function InspectorBody({
   onEdit,
   onDismissTracking,
 }: JobInspectorProps & { detail: TaskDetail }) {
+  const { t } = useI18n();
   const task = detail.task;
+
+  /* --- health breakdown ("Chẩn đoán trước khi hỏng") ---
+   * Fetch khi đổi task và khi console refresh (WS event / poll tick). */
+  const health = useTaskHealth(task.id, refreshTick);
 
   /* --- execution history state (paged, filtered) --- */
   const [logFilter, setLogFilter] = useState<(typeof LOG_FILTERS)[number]["value"]>("ALL");
@@ -258,6 +265,15 @@ function InspectorBody({
           }}
         />
       )}
+
+      {/* --- 1b. Sức khỏe task (Chẩn đoán trước khi hỏng) ----------------- */}
+      <div className="mt-3">
+        <HealthPanel health={health.data} loading={health.loading} error={health.error} />
+        <RunStrip
+          statuses={(detail.recentLogs ?? []).map((log) => log.status)}
+          title={t("health.recentRunsTitle")}
+        />
+      </div>
 
       {/* --- 2. Lịch & cấu hình ------------------------------------------- */}
       <SectionTitle icon={<CalendarClock className="h-3.5 w-3.5" />}>Lịch &amp; cấu hình</SectionTitle>

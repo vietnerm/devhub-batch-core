@@ -22,10 +22,16 @@ public final class TaskDtos {
             String workerId, LocalDateTime claimedAt,
             LocalDateTime lastRunAt, LocalDateTime nextRunAt, LocalDateTime createdAt, LocalDateTime updatedAt,
             /** Job-board branch parsed from BEAN_CLASS by JobTaxonomy (single rule, server-side). */
-            String jobSite, String jobSystem, String jobFunction) {
+            String jobSite, String jobSystem, String jobFunction,
+            /** Health score (0..100, null = chưa có lần chạy) — điền bởi TaskQueryDao.page. */
+            Integer healthScore, String healthLevel) {
 
         public static TaskDto fromModel(ScheduledTask t) {
             JobTaxonomy.JobBranch branch = JobTaxonomy.parse(t.getBeanClass());
+            return fromModel(t, branch);
+        }
+
+        private static TaskDto fromModel(ScheduledTask t, JobTaxonomy.JobBranch branch) {
             return new TaskDto(t.getId(), t.getFunctionCode(), t.getFunctionName(), t.getTaskName(), t.getBeanClass(),
                     t.getScheduleType(), t.getCronExpression(), t.getScheduledTime(),
                     t.getStartAt(), t.getEndAt(), t.getTimezone(), t.getMisfirePolicy(),
@@ -36,7 +42,24 @@ public final class TaskDtos {
                     t.getLastTriggeredBy(), t.getLastTriggerParams(),
                     t.getWorkerId(), t.getClaimedAt(),
                     t.getLastRunAt(), t.getNextRunAt(), t.getCreatedAt(), t.getUpdatedAt(),
-                    branch.site(), branch.system(), branch.function());
+                    branch.site(), branch.system(), branch.function(),
+                    null, null);
+        }
+
+        /** Health stamp cho list rows (TaskQueryDao.page) — copy bất biến kèm điểm. */
+        public TaskDto withHealth(Integer score, String level) {
+            return new TaskDto(id, functionCode, functionName, taskName, beanClass,
+                    scheduleType, cronExpression, scheduledTime,
+                    startAt, endAt, timezone, misfirePolicy,
+                    status, priority, description, requeueOnFailure,
+                    timeoutSeconds, attemptCount, maxAttempt,
+                    parameters,
+                    lastTriggerId, lastTriggerType, lastTriggerAt,
+                    lastTriggeredBy, lastTriggerParams,
+                    workerId, claimedAt,
+                    lastRunAt, nextRunAt, createdAt, updatedAt,
+                    jobSite, jobSystem, jobFunction,
+                    score, level);
         }
 
         // Row (Map<String,Object>) -> TaskDto mapping lives in
