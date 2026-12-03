@@ -7,6 +7,7 @@ import com.devhub.batch.api.dto.WatchlistDtos.WatchlistDetail;
 import com.devhub.batch.api.dto.WatchlistDtos.WatchlistItem;
 import com.devhub.batch.api.dto.WatchlistDtos.WorkerWatch;
 import org.springframework.stereotype.Service;
+import vn.io.devhub.flowsql.FlowSqlException;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -56,13 +57,42 @@ public class WatchlistService {
 
         ensureEntityExists(entityType, entityId);
 
+        // Soft cap: check-then-insert không atomic — 2 request song song ở
+        // ngưỡng 49 có thể vượt lên 51 vài ms. Chấp nhận cho MVP (hard cap
+        // cần SELECT ... FOR UPDATE hoặc trigger); UNIQUE vẫn chặn pin trùng.
         if (dao.countFor(username) >= WatchlistDao.MAX_ITEMS_PER_USER) {
             throw ApiException.conflict(
                     "Danh sách theo dõi đã đạt tối đa " + WatchlistDao.MAX_ITEMS_PER_USER + " mục — "
                             + "bỏ bớt pin trước khi thêm mới. (watchlist limit reached)",
                     "WATCHLIST_LIMIT");
         }
-        return dao.insert(username, entityType, entityId);
+        try {
+            return dao.insert(username, entityType, entityId);
+        } catch (FlowSqlException e) {
+            // Concurrent idempotency: request song song vừa pin cùng entity —
+            // UNIQUE (UK_USER_WATCH) chặn bản insert sau; trả về row đã có
+            // thay vì để 500. Race khác loại (không phải duplicate key) rethrow.
+            if (!isDuplicateKey(e)) throw e;
+            WatchlistItem raced = dao.findFor(username, entityType, entityId);
+            if (raced == null) throw e;
+            return raced;
+        }
+    }
+
+    /** True khi cause-chain của FlowSqlException là UNIQUE/DuplicateKey (SQLState 23505). */
+    private static boolean isDuplicateKey(FlowSqlException e) {
+        Throwable cause = e.getCause();
+        while (cause != null) {
+            if (cause instanceof java.sql.SQLException sql) {
+                String state = sql.getSQLState();
+                String msg = sql.getMessage() == null ? "" : sql.getMessage().toLowerCase();
+                if ("23505".equals(state) || msg.contains("duplicate") || msg.contains("unique")) {
+                    return true;
+                }
+            }
+            cause = cause.getCause();
+        }
+        return false;
     }
 
     public int remove(String username, String entityType, String entityId) {

@@ -88,18 +88,24 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
     async (task: TaskDto) => {
       const type = "TASK" as const;
       const entityId = String(task.id);
-      try {
-        if (watchlist.isTaskWatched(task.id)) {
+      if (watchlist.isTaskWatched(task.id)) {
+        try {
           await watchlist.removeWatch(type, entityId);
           toast.success(wt("toast.watchRemoved"), { description: task.taskName });
-        } else {
+        } catch (e) {
+          toast.error(wt("toast.watchRemoveFailed"), {
+            description: e instanceof Error ? e.message : task.taskName,
+          });
+        }
+      } else {
+        try {
           await watchlist.addWatch(type, entityId);
           toast.success(wt("toast.watchAdded"), { description: wt("toast.watchAdded.desc") });
+        } catch (e) {
+          toast.error(wt("toast.watchAddFailed"), {
+            description: e instanceof Error ? e.message : task.taskName,
+          });
         }
-      } catch (e) {
-        toast.error(wt("toast.watchAddFailed"), {
-          description: e instanceof Error ? e.message : task.taskName,
-        });
       }
     },
     [watchlist, wt],
@@ -109,18 +115,24 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
     async (worker: WorkerDto) => {
       const type = "WORKER" as const;
       const entityId = worker.workerId;
-      try {
-        if (watchlist.isWorkerWatched(worker.workerId)) {
+      if (watchlist.isWorkerWatched(worker.workerId)) {
+        try {
           await watchlist.removeWatch(type, entityId);
           toast.success(wt("toast.watchRemoved"), { description: worker.workerId });
-        } else {
+        } catch (e) {
+          toast.error(wt("toast.watchRemoveFailed"), {
+            description: e instanceof Error ? e.message : worker.workerId,
+          });
+        }
+      } else {
+        try {
           await watchlist.addWatch(type, entityId);
           toast.success(wt("toast.watchAdded"), { description: wt("toast.watchAdded.desc") });
+        } catch (e) {
+          toast.error(wt("toast.watchAddFailed"), {
+            description: e instanceof Error ? e.message : worker.workerId,
+          });
         }
-      } catch (e) {
-        toast.error(wt("toast.watchAddFailed"), {
-          description: e instanceof Error ? e.message : worker.workerId,
-        });
       }
     },
     [watchlist, wt],

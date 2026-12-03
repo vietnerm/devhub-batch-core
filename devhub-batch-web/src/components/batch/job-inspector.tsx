@@ -124,7 +124,9 @@ export function JobInspector(props: JobInspectorProps) {
           </p>
         </div>
       ) : (
-        <InspectorBody {...props} detail={detail} />
+        /* key theo task id: useBatchPolling không reset detail.data khi đổi
+         * task — không remount sẽ flash dữ liệu của task cũ trên task mới. */
+        <InspectorBody key={detail.task.id} {...props} detail={detail} />
       )}
     </section>
   );

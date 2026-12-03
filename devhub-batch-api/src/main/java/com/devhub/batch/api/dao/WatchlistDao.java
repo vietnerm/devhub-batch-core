@@ -68,14 +68,16 @@ public class WatchlistDao {
         return persisted != null ? persisted : new WatchlistItem(id, username, entityType, entityId, null);
     }
 
-    /** Returns 1 when a row was deleted, 0 when the pin was already gone. */
+    /**
+     * Returns 1 when a row was deleted, 0 when the pin was already gone.
+     * Atomic single DELETE — affected-row count là nguồn sự thật (race-safe,
+     * không còn cửa sổ findFor-then-DELETE report removed=1 dù 0 row).
+     */
     public int delete(String username, String entityType, String entityId) {
-        WatchlistItem existing = findFor(username, entityType, entityId);
-        if (existing == null) return 0;
-        db.execute("DELETE FROM SYS_USER_WATCHLIST "
+        int removed = db.execute("DELETE FROM SYS_USER_WATCHLIST "
                         + "WHERE USERNAME = :username AND ENTITY_TYPE = :entityType AND ENTITY_ID = :entityId",
                 params("username", username, "entityType", entityType, "entityId", entityId));
-        return 1;
+        return removed > 0 ? 1 : 0;
     }
 
     public int countFor(String username) {

@@ -137,12 +137,15 @@ function subscribeRead(listener: () => void): () => void {
 
 export type WatchlistApi = ReturnType<typeof useWatchlist>;
 
+/** Widget poll cadence — snapshot 10s/lần là đủ cho widget "Theo dõi của tôi". */
+const WATCHLIST_POLL_MS = 10_000;
+
 export function useWatchlist(enabled: boolean) {
   const { t, lang } = useI18n();
 
   const detail = useBatchPolling<WatchlistDetail | null>(
     () => (enabled ? api<WatchlistDetail>("/api/watchlist/detail") : Promise.resolve(null)),
-    10000,
+    WATCHLIST_POLL_MS,
   );
 
   const addWatch = useCallback(
