@@ -129,7 +129,6 @@ function TaskRow({ task, t, busy, onSelect, onUnwatch }: {
   onSelect: () => void;
   onUnwatch: () => void;
 }) {
-  const token = statusToken(task.status);
   const down = task.status === "ERROR" || task.status === "TIMEOUT" || task.status === "DEAD";
   const scheduleLabel =
     task.status === "PAUSED" ? t("watchlist.task.nextRunPaused")
