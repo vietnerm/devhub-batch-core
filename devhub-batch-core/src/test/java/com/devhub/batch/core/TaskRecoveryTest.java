@@ -41,7 +41,7 @@ class TaskRecoveryTest {
     }
 
     private void claimAndBackdate(ScheduledTask task, long secondsBack) {
-        assertTrue(h2.repo().claimTask(task.getId(), "w-old", LocalDateTime.now().plusSeconds(3600)));
+        assertNotNull(h2.repo().claimTask(task.getId(), "w-old", LocalDateTime.now().plusSeconds(3600)));
         h2.update("UPDATE SYS_SCHEDULED_TASKS SET CLAIMED_AT = :claimedAt WHERE ID = :id",
                 DataSet.params("claimedAt", LocalDateTime.now().minusSeconds(secondsBack), "id", task.getId()));
     }
@@ -53,7 +53,7 @@ class TaskRecoveryTest {
     @Test
     void freshRunningTaskIsLeftAlone() {
         ScheduledTask task = recurring("t-fresh-running", "FIRE_NOW", false);
-        assertTrue(h2.repo().claimTask(task.getId(), "w-live", LocalDateTime.now().plusSeconds(3600)));
+        assertNotNull(h2.repo().claimTask(task.getId(), "w-live", LocalDateTime.now().plusSeconds(3600)));
 
         int affected = TaskRecovery.recoverTimedOutTasks(h2.repo(), "recover", LocalDateTime.now());
 

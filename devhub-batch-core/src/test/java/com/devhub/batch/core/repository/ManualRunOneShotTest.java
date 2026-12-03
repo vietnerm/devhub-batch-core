@@ -119,7 +119,7 @@ class ManualRunOneShotTest {
         assertEquals(id, pending.get(0).getId());
 
         // Claim: PAUSED -> RUNNING with the restore target captured.
-        assertTrue(h2.repo().claimTask(id, "w1", LocalDateTime.now().plusSeconds(3600)));
+        assertNotNull(h2.repo().claimTask(id, "w1", LocalDateTime.now().plusSeconds(3600)));
         ScheduledTask running = h2.repo().findById(id);
         assertEquals("RUNNING", running.getStatus());
         assertEquals("PAUSED", running.getPreRunStatus());

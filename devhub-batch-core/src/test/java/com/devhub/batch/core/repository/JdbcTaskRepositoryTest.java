@@ -18,6 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -87,7 +88,7 @@ class JdbcTaskRepositoryTest {
                     futures.add(pool.submit(() -> {
                         ready.countDown();
                         try { ready.await(); } catch (InterruptedException ignored) { }
-                        if (h2.repo().claimTask(id, worker, LocalDateTime.now().plusSeconds(3600))) {
+                        if (h2.repo().claimTask(id, worker, LocalDateTime.now().plusSeconds(3600)) != null) {
                             winners.incrementAndGet();
                         }
                     }));
@@ -105,33 +106,39 @@ class JdbcTaskRepositoryTest {
     void claimFailsWhileFreshlyClaimed() {
         ScheduledTask saved = h2.repo().save(onceTask("t-fresh"));
         long id = saved.getId();
-        assertTrue(h2.repo().claimTask(id, "w1", LocalDateTime.now().plusSeconds(3600)));
-        assertFalse(h2.repo().claimTask(id, "w2", LocalDateTime.now().plusSeconds(3600)));
+        String firstClaim = h2.repo().claimTask(id, "w1", LocalDateTime.now().plusSeconds(3600));
+        assertNotNull(firstClaim, "claim thắng phải trả về token");
+        assertNull(h2.repo().claimTask(id, "w2", LocalDateTime.now().plusSeconds(3600)));
     }
 
     @Test
     void claimReplacesStaleClaim() {
         ScheduledTask saved = h2.repo().save(onceTask("t-stale"));
         long id = saved.getId();
-        assertTrue(h2.repo().claimTask(id, "dead-worker", LocalDateTime.now().plusSeconds(3600)));
+        String staleToken = h2.repo().claimTask(id, "dead-worker", LocalDateTime.now().plusSeconds(3600));
+        assertNotNull(staleToken);
         // Crash of dead-worker: claim is 2 hours old, timeout is 1 hour.
         // Recovery/requeue puts the task back to SCHEDULED keeping the old claim,
         // exactly like markTaskTimeout(..., requeueNextRun) does.
         h2.update("UPDATE SYS_SCHEDULED_TASKS SET CLAIMED_AT = :claimedAt, STATUS = 'SCHEDULED' WHERE ID = :id",
                 DataSet.params("claimedAt", LocalDateTime.now().minusHours(2), "id", id));
-        assertTrue(h2.repo().claimTask(id, "w2", LocalDateTime.now()));
+        String freshToken = h2.repo().claimTask(id, "w2", LocalDateTime.now());
+        assertNotNull(freshToken);
+        assertNotEquals(staleToken, freshToken, "mỗi claim phải sinh token riêng (fence per-claim)");
     }
 
     @Test
     void updateAfterRunClearsClaimState() {
         ScheduledTask saved = h2.repo().save(onceTask("t-after"));
         long id = saved.getId();
-        assertTrue(h2.repo().claimTask(id, "w1", LocalDateTime.now().plusSeconds(3600)));
+        String token = h2.repo().claimTask(id, "w1", LocalDateTime.now().plusSeconds(3600));
+        assertNotNull(token);
         LocalDateTime finished = LocalDateTime.now();
-        h2.repo().updateAfterRun(id, finished, null, "COMPLETED", null, "w1");
+        h2.repo().updateAfterRun(id, finished, null, "COMPLETED", null, "w1", token);
         assertEquals("COMPLETED", h2.queryString("SELECT STATUS FROM SYS_SCHEDULED_TASKS WHERE ID=" + id));
         assertNull(h2.queryString("SELECT WORKER_ID FROM SYS_SCHEDULED_TASKS WHERE ID=" + id));
         assertNull(h2.queryString("SELECT CLAIMED_AT FROM SYS_SCHEDULED_TASKS WHERE ID=" + id));
+        assertNull(h2.queryString("SELECT CLAIM_TOKEN FROM SYS_SCHEDULED_TASKS WHERE ID=" + id));
     }
 
     @Test
@@ -202,8 +209,9 @@ class JdbcTaskRepositoryTest {
         // A finished run consumes the trigger stamp (updateAfterRun clears it).
         // F-07/G4: finalize chỉ ghi được khi row RUNNING của chính worker —
         // claim trước để đúng vòng đời chạy thật (TaskJob claim rồi mới finalize).
-        assertTrue(h2.repo().claimTask(id, "w-test", LocalDateTime.now().plusSeconds(3600)));
-        h2.repo().updateAfterRun(id, triggerAt, triggerAt.plusMinutes(2), "SCHEDULED", 0, "w-test");
+        String testToken = h2.repo().claimTask(id, "w-test", LocalDateTime.now().plusSeconds(3600));
+        assertNotNull(testToken);
+        h2.repo().updateAfterRun(id, triggerAt, triggerAt.plusMinutes(2), "SCHEDULED", 0, "w-test", testToken);
         ScheduledTask afterRun = h2.repo().findById(id);
         assertNull(afterRun.getLastTriggerId());
         assertNull(afterRun.getLastTriggerType());
@@ -212,14 +220,15 @@ class JdbcTaskRepositoryTest {
 
     @Test
     void updateAfterRunIsFencedByActiveClaim() {
-        // F-07/G4: sau khi claim bị leader thu hồi (row không còn RUNNING),
-        // finalize của worker zombie phải no-op — không ghi đè trạng thái đã
-        // được thu hồi (bản nhẹ của fencing, thay CLAIM_SEQ đầy đủ).
+        // F-07/G4: sau khi claim bị leader thu hồi (row không còn RUNNING và
+        // CLAIM_TOKEN đã bị leader dọn), finalize của worker zombie phải no-op
+        // — không ghi đè trạng thái đã được thu hồi.
         ScheduledTask saved = h2.repo().save(recurringTask("t-fence"));
         long id = saved.getId();
-        assertTrue(h2.repo().claimTask(id, "w-zombie", LocalDateTime.now().plusSeconds(3600)));
+        String zombieToken = h2.repo().claimTask(id, "w-zombie", LocalDateTime.now().plusSeconds(3600));
+        assertNotNull(zombieToken);
         h2.repo().markTaskTimeout(id, "leader", "recovered by leader", null);
-        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "SCHEDULED", 0, "w-zombie");
+        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "SCHEDULED", 0, "w-zombie", zombieToken);
         ScheduledTask after = h2.repo().findById(id);
         assertEquals("TIMEOUT", after.getStatus());
     }
@@ -232,20 +241,52 @@ class JdbcTaskRepositoryTest {
         ScheduledTask saved = h2.repo().save(recurringTask("t-stomp"));
         long id = saved.getId();
         LocalDateTime bClaimedAt = LocalDateTime.now();
-        assertTrue(h2.repo().claimTask(id, "w-a", bClaimedAt));
+        String tokenA = h2.repo().claimTask(id, "w-a", bClaimedAt);
+        assertNotNull(tokenA);
         // Leader thu hồi theo ngữ nghĩa requeue (TaskRecovery): về SCHEDULED.
         h2.repo().markTaskTimeout(id, "leader", "recovered", bClaimedAt.plusMinutes(1));
         assertEquals("SCHEDULED", h2.repo().findById(id).getStatus());
         // B claim lại — row RUNNING lần hai với claim mới.
-        assertTrue(h2.repo().claimTask(id, "w-b", LocalDateTime.now()));
-        // A finalize trễ, đúng WORKER_ID của A: phải bị fence chặn.
-        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "SCHEDULED", 0, "w-a");
+        String tokenB = h2.repo().claimTask(id, "w-b", LocalDateTime.now());
+        assertNotNull(tokenB);
+        // A finalize trễ, đúng WORKER_ID của A nhưng token là của lần claim cũ:
+        // phải bị fence chặn.
+        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "SCHEDULED", 0, "w-a", tokenA);
         ScheduledTask after = h2.repo().findById(id);
         assertEquals("RUNNING", after.getStatus());
         assertEquals("w-b", after.getWorkerId());
         assertNotNull(after.getClaimedAt());
         // B finalize đúng claim của mình: vẫn ghi được bình thường.
-        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "COMPLETED", 0, "w-b");
+        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "COMPLETED", 0, "w-b", tokenB);
+        assertEquals("COMPLETED", h2.repo().findById(id).getStatus());
+    }
+
+    @Test
+    void lateFinalizeFromSameWorkerAfterReclaimDoesNotStompNewClaim() {
+        // PR #12 review round 2: WORKER_ID không phân biệt hai lần claim của
+        // CÙNG một worker — w-a chạy task, bị leader thu hồi (requeue), rồi
+        // CHÍNH w-a claim lại. Finalize trễ của lần chạy cũ (token cũ, kể cả
+        // null token) phải no-op; chỉ token của lần claim mới ghi được.
+        ScheduledTask saved = h2.repo().save(recurringTask("t-same-worker-stomp"));
+        long id = saved.getId();
+        String oldToken = h2.repo().claimTask(id, "w-a", LocalDateTime.now().plusSeconds(3600));
+        assertNotNull(oldToken);
+        h2.repo().markTaskTimeout(id, "leader", "recovered", LocalDateTime.now().plusMinutes(1));
+        assertEquals("SCHEDULED", h2.repo().findById(id).getStatus());
+        // Cùng worker claim lại: claim mới phải sinh token mới.
+        String newToken = h2.repo().claimTask(id, "w-a", LocalDateTime.now());
+        assertNotNull(newToken);
+        assertNotEquals(oldToken, newToken, "token phải riêng cho từng claim");
+        // Finalize trễ mang token cũ: bị fence chặn hoàn toàn.
+        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "COMPLETED", 0, "w-a", oldToken);
+        ScheduledTask after = h2.repo().findById(id);
+        assertEquals("RUNNING", after.getStatus());
+        assertNotNull(after.getClaimedAt());
+        // Finalize không mang token (caller cũ) cũng không được đè claim mới.
+        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "COMPLETED", 0, "w-a", null);
+        assertEquals("RUNNING", h2.repo().findById(id).getStatus());
+        // Finalize đúng token của lần claim mới: ghi bình thường.
+        h2.repo().updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2), "COMPLETED", 0, "w-a", newToken);
         assertEquals("COMPLETED", h2.repo().findById(id).getStatus());
     }
 

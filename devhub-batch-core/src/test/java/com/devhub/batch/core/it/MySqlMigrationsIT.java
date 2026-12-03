@@ -108,7 +108,7 @@ class MySqlMigrationsIT {
                     pool.submit(() -> {
                         ready.countDown();
                         try { ready.await(); } catch (InterruptedException ignored) { }
-                        if (repo.claimTask(claimedTaskId, worker, LocalDateTime.now().plusSeconds(3600))) {
+                        if (repo.claimTask(claimedTaskId, worker, LocalDateTime.now().plusSeconds(3600)) != null) {
                             winners.incrementAndGet();
                         }
                     });
@@ -117,6 +117,49 @@ class MySqlMigrationsIT {
                 assertTrue(pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS));
             }
             assertEquals(1, winners.get(), "exactly one concurrent claimer must win on MySQL");
+        }
+    }
+
+    @Test
+    void sameWorkerReclaimIsFencedByClaimTokenOnRealMySQL() {
+        // PR #12 review round 2: WORKER_ID không phân biệt hai lần claim của
+        // CÙNG một worker. Trên MySQL thật: claim → leader requeue → chính
+        // worker đó claim lại → finalize trễ của lần chạy cũ phải no-op.
+        try (DataSet db = dataSet()) {
+            new DatabaseMigrator(db).migrate();
+            TaskRepository repo = new JdbcTaskRepository(db);
+
+            ScheduledTask task = new ScheduledTask();
+            task.setTaskName("it_claim_token_fence");
+            task.setBeanClass(NoopRunner.class.getName());
+            task.setScheduleType(ScheduleValidator.RECURRING);
+            task.setCronExpression("0 */2 * * * *");
+            task.setStatus("SCHEDULED");
+            task.setDescription("IT claim token fence");
+            task = repo.save(task);
+            long id = task.getId();
+
+            String oldToken = repo.claimTask(id, "it-w-a", LocalDateTime.now().plusSeconds(3600));
+            assertNotNull(oldToken);
+            // Leader recovery requeue: về SCHEDULED, claim (kể cả token) đã dọn.
+            repo.markTaskTimeout(id, "leader", "recovered", LocalDateTime.now().plusMinutes(1));
+            assertEquals("SCHEDULED", repo.findById(id).getStatus());
+            // Cùng worker claim lại: token mới phải khác token cũ.
+            String newToken = repo.claimTask(id, "it-w-a", LocalDateTime.now());
+            assertNotNull(newToken);
+            assertTrue(!newToken.equals(oldToken), "mỗi claim một token riêng");
+            // Finalize trễ mang token cũ: no-op trên MySQL thật.
+            repo.updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2),
+                    "COMPLETED", 0, "it-w-a", oldToken);
+            assertEquals("RUNNING", repo.findById(id).getStatus());
+            // Finalize không mang token (caller cũ): cũng không được đè claim mới.
+            repo.updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2),
+                    "COMPLETED", 0, "it-w-a", null);
+            assertEquals("RUNNING", repo.findById(id).getStatus());
+            // Finalize đúng token mới: ghi bình thường.
+            repo.updateAfterRun(id, LocalDateTime.now(), LocalDateTime.now().plusMinutes(2),
+                    "COMPLETED", 0, "it-w-a", newToken);
+            assertEquals("COMPLETED", repo.findById(id).getStatus());
         }
     }
 }

@@ -195,7 +195,7 @@ public class JdbcTaskRepository implements TaskRepository {
 
     @Override
     public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status,
-                               Integer attemptCount, String workerId) {
+                               Integer attemptCount, String workerId, String claimToken) {
         // The finished run consumed its run request: clear the trigger stamp so
         // the board stops flagging the task as a pending/active manual run, and
         // restore-ready state by dropping the one-shot pre-run snapshot too.
@@ -206,24 +206,30 @@ public class JdbcTaskRepository implements TaskRepository {
         // Worker A bị leader thu hồi rồi worker B claim lại: finalize trễ của A
         // phải no-op, không được xoá WORKER_ID/CLAIMED_AT hay đè trạng thái
         // phiên RUNNING của B. workerId null (test/legacy) = fence STATUS thôi.
+        // Round 2 fence (PR #12 review): WORKER_ID + CLAIM_TOKEN với equality
+        // NULL-safe — cùng worker claim lại cũng sinh token mới, nên finalize
+        // trễ của token cũ no-op; token null chỉ khớp row legacy (CLAIM_TOKEN
+        // NULL, trước migration).
         boolean identityKnown = workerId != null && !workerId.isBlank();
-        String claimGuard = identityKnown ? " AND WORKER_ID=:workerId" : "";
+        String claimGuard = identityKnown
+                ? " AND WORKER_ID=:workerId AND ((:claimToken IS NULL AND CLAIM_TOKEN IS NULL) OR CLAIM_TOKEN=:claimToken)"
+                : "";
         if (attemptCount != null) {
             String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS=:status, LAST_RUN_AT=:lastRun, NEXT_RUN_AT=:nextRun, "
-                    + "ATTEMPT_COUNT=:attemptCount, WORKER_ID=NULL, CLAIMED_AT=NULL, " + clearTrigger
+                    + "ATTEMPT_COUNT=:attemptCount, WORKER_ID=NULL, CLAIMED_AT=NULL, CLAIM_TOKEN=NULL, " + clearTrigger
                     + " WHERE ID=:id AND STATUS='RUNNING'" + claimGuard;
             executeUpdate(sql, identityKnown
                     ? params("status", status, "lastRun", lastRun, "nextRun", nextRun,
-                            "attemptCount", attemptCount, "id", taskId, "workerId", workerId)
+                            "attemptCount", attemptCount, "id", taskId, "workerId", workerId, "claimToken", claimToken)
                     : params("status", status, "lastRun", lastRun, "nextRun", nextRun,
                             "attemptCount", attemptCount, "id", taskId));
         } else {
             String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS=:status, LAST_RUN_AT=:lastRun, NEXT_RUN_AT=:nextRun, "
-                    + "WORKER_ID=NULL, CLAIMED_AT=NULL, " + clearTrigger
+                    + "WORKER_ID=NULL, CLAIMED_AT=NULL, CLAIM_TOKEN=NULL, " + clearTrigger
                     + " WHERE ID=:id AND STATUS='RUNNING'" + claimGuard;
             executeUpdate(sql, identityKnown
                     ? params("status", status, "lastRun", lastRun, "nextRun", nextRun,
-                            "id", taskId, "workerId", workerId)
+                            "id", taskId, "workerId", workerId, "claimToken", claimToken)
                     : params("status", status, "lastRun", lastRun, "nextRun", nextRun, "id", taskId));
         }
     }
@@ -277,7 +283,7 @@ public class JdbcTaskRepository implements TaskRepository {
     }
 
     @Override
-    public boolean claimTask(Long taskId, String workerId, LocalDateTime staleClaimBefore) {
+    public String claimTask(Long taskId, String workerId, LocalDateTime staleClaimBefore) {
         // Two claim paths, one atomic statement:
         //  - SCHEDULED rows: regular dispatch (cron due or manual NEXT_RUN_AT bump);
         //  - PAUSED/ERROR/TIMEOUT/DEAD rows: only with a pending MANUAL run request
@@ -285,7 +291,12 @@ public class JdbcTaskRepository implements TaskRepository {
         //    PRE_RUN_STATUS so TaskJob restores it when the run finishes.
         // A stale-claim takeover stays limited to SCHEDULED rows (failed-state
         // rows carry only diagnostic worker ids, never live claims).
+        // Fence token riêng cho TỪNG lần claim (PR #12 review round 2): token
+        // mới mỗi claim nên finalize trễ của lần chạy cũ — kể cả CÙNG worker —
+        // không thể đè lên phiên RUNNING mới.
+        String claimToken = java.util.UUID.randomUUID().toString();
         String sql = "UPDATE SYS_SCHEDULED_TASKS SET STATUS='RUNNING', WORKER_ID=:worker, CLAIMED_AT=:claimedAt, "
+                + "CLAIM_TOKEN=:claimToken, "
                 + "PRE_RUN_STATUS = CASE WHEN STATUS IN ('PAUSED','ERROR','TIMEOUT','DEAD') THEN STATUS ELSE PRE_RUN_STATUS END "
                 + "WHERE ID=:id AND ("
                 + "(STATUS = 'SCHEDULED' AND (WORKER_ID IS NULL OR WORKER_ID='' OR CLAIMED_AT < :staleBefore)) "
@@ -296,8 +307,9 @@ public class JdbcTaskRepository implements TaskRepository {
             return db.execute(sql, params(
                     "worker", workerId,
                     "claimedAt", Times.nowUtc(),
+                    "claimToken", claimToken,
                     "id", taskId,
-                    "staleBefore", staleClaimBefore)) == 1;
+                    "staleBefore", staleClaimBefore)) == 1 ? claimToken : null;
         } catch (FlowSqlException e) {
             SqlDiagnostics.Diagnostic d = SqlDiagnostics.describe(e);
             log.error(SqlDiagnostics.logFragment("claimTask", taskId, null, d), e);
@@ -309,7 +321,7 @@ public class JdbcTaskRepository implements TaskRepository {
 
     @Override
     public void clearTaskClaim(Long taskId) {
-        executeUpdate("UPDATE SYS_SCHEDULED_TASKS SET WORKER_ID=NULL, CLAIMED_AT=NULL WHERE ID=:id",
+        executeUpdate("UPDATE SYS_SCHEDULED_TASKS SET WORKER_ID=NULL, CLAIMED_AT=NULL, CLAIM_TOKEN=NULL WHERE ID=:id",
                 params("id", taskId));
     }
 
@@ -317,10 +329,11 @@ public class JdbcTaskRepository implements TaskRepository {
     public void markTaskTimeout(Long taskId, String byWorkerId, String message, LocalDateTime requeueNextRun) {
         if (requeueNextRun != null) {
             executeUpdate("UPDATE SYS_SCHEDULED_TASKS SET STATUS='SCHEDULED', WORKER_ID=NULL, CLAIMED_AT=NULL, "
-                    + "NEXT_RUN_AT=:nextRun WHERE ID=:id AND STATUS='RUNNING'",
+                    + "CLAIM_TOKEN=NULL, NEXT_RUN_AT=:nextRun WHERE ID=:id AND STATUS='RUNNING'",
                     params("nextRun", requeueNextRun, "id", taskId));
         } else {
             executeUpdate("UPDATE SYS_SCHEDULED_TASKS SET STATUS='TIMEOUT', WORKER_ID=:worker, CLAIMED_AT=NULL, "
+                    + "CLAIM_TOKEN=NULL, "
                     + "LAST_TRIGGER_ID=NULL, LAST_TRIGGER_TYPE=NULL, LAST_TRIGGER_AT=NULL, LAST_TRIGGERED_BY=NULL, "
                     + "LAST_TRIGGER_PARAMS=NULL, PRE_RUN_STATUS=NULL "
                     + "WHERE ID=:id AND STATUS='RUNNING'",

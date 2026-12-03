@@ -42,11 +42,11 @@ class DemoTaskTopUpTest {
         }
         @Override public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status) { }
         @Override public void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun,
-                                             String status, Integer attemptCount, String workerId) { }
+                                             String status, Integer attemptCount, String workerId, String claimToken) { }
         @Override public void updateNextRunAt(Long taskId, LocalDateTime nextRunAt) { }
         @Override public void updatePlannedNextRun(Long taskId, LocalDateTime nextRunAtUtc) { }
         @Override public void delete(Long taskId) { rows.remove(taskId); }
-        @Override public boolean claimTask(Long taskId, String workerId, LocalDateTime staleClaimBefore) { return false; }
+        @Override public String claimTask(Long taskId, String workerId, LocalDateTime staleClaimBefore) { return null; }
         @Override public void clearTaskClaim(Long taskId) { }
         @Override public void markTaskTimeout(Long taskId, String byWorkerId, String message, LocalDateTime requeueNextRun) { }
         @Override public void saveLog(Long taskId, String status, String result, String error) { }
