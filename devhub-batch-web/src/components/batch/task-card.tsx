@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CalendarClock, Clock, MoreHorizontal, Pause, Pencil, Play, RotateCcw, Trash2, Zap } from "lucide-react";
+import { CalendarClock, Clock, MoreHorizontal, Pause, Pencil, Pin, PinOff, Play, RotateCcw, Trash2, Zap } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fmtDateTime, fmtRelative } from "@/lib/batch-format";
 import { MANUAL_RUN_TOKEN, cnChip, statusToken } from "@/lib/status-token";
 import type { TaskDto } from "@/lib/batch-types";
+import { useI18n } from "@/lib/i18n";
+import { HealthBadge } from "./health-panel";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,11 +45,16 @@ type TaskCardProps = {
   task: TaskDto;
   isAdmin: boolean;
   selected: boolean;
+  /** Đang nằm trong watchlist của user (widget dashboard). */
+  watched?: boolean;
+  /** Bật/tắt pin — undefined khi watchlist chưa load xong. */
+  onToggleWatch?: (task: TaskDto) => void;
   onSelect: (task: TaskDto) => void;
   onAction: (action: TaskAction, task: TaskDto) => void;
 };
 
-export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCardProps) {
+export function TaskCard({ task, isAdmin, selected, watched, onToggleWatch, onSelect, onAction }: TaskCardProps) {
+  const { t } = useI18n();
   const [armed, setArmed] = useState(false);
   const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -123,14 +130,19 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
         </p>
       )}
 
-      <div className="mt-2.5 border-t border-dashed border-stone-100 pt-2">
-        <div className="flex items-center gap-1.5 text-xs text-stone-500">
-          {task.scheduleType === "ONCE" ? (
-            <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-          ) : (
-            <Clock className="h-3.5 w-3.5 shrink-0" />
+      <div className="mt-2 border-t border-dashed border-stone-100 pt-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs text-stone-500">
+            {task.scheduleType === "ONCE" ? (
+              <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <Clock className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="font-mono">{task.cronExpression ?? (task.scheduledTime ? fmtDateTime(task.scheduledTime) : "—")}</span>
+          </div>
+          {task.healthScore !== null && (
+            <HealthBadge score={task.healthScore} level={task.healthLevel} compact />
           )}
-          <span className="font-mono">{task.cronExpression ?? (task.scheduledTime ? fmtDateTime(task.scheduledTime) : "—")}</span>
         </div>
         <p className="mt-1 text-[11px] text-muted-foreground">
           Lần chạy gần nhất: {task.lastRunAt ? fmtRelative(task.lastRunAt) : "chưa từng chạy"}
@@ -193,6 +205,15 @@ export function TaskCard({ task, isAdmin, selected, onSelect, onAction }: TaskCa
       </div>
 
       <div className="mt-2 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+        {onToggleWatch !== undefined && (
+          <IconAction
+            title={watched ? t("pin.unwatchTask") : t("pin.watchTask")}
+            onClick={() => onToggleWatch(task)}
+            active={watched}
+          >
+            {watched ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+          </IconAction>
+        )}
         {armed ? (
           <button
             type="button"
@@ -272,11 +293,15 @@ function IconAction({
   title,
   disabled,
   onClick,
+  active,
   children,
 }: {
   title: string;
-  disabled: boolean;
+  /** Optional — the pin toggle never disables. */
+  disabled?: boolean;
   onClick: () => void;
+  /** Pin state — active buttons get the sky accent. */
+  active?: boolean;
   children: React.ReactNode;
 }) {
   return (
@@ -285,7 +310,12 @@ function IconAction({
       title={title}
       disabled={disabled}
       onClick={onClick}
-      className="rounded-lg border border-stone-200 bg-white p-1.5 text-stone-500 transition hover:border-stone-300 hover:bg-stone-50 hover:text-stone-700 disabled:cursor-not-allowed disabled:opacity-40"
+      className={cn(
+        "rounded-lg border bg-white p-1.5 transition disabled:cursor-not-allowed disabled:opacity-40",
+        active
+          ? "border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100"
+          : "border-stone-200 text-stone-500 hover:border-stone-300 hover:bg-stone-50 hover:text-stone-700",
+      )}
     >
       {children}
     </button>

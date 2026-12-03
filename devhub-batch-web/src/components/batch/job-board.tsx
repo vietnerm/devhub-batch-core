@@ -44,6 +44,10 @@ type JobBoardProps = {
   selectedId: number | null;
   onSelect: (task: TaskDto) => void;
   onAction: (action: TaskAction, task: TaskDto) => void;
+  /** Task id đang được pin trong watchlist (widget dashboard). */
+  isTaskWatched: (id: number) => boolean;
+  /** Bật/tắt pin cho task — mutate watchlist rồi refresh. */
+  onToggleWatch: (task: TaskDto) => void;
 };
 
 const KIND_LABEL: Record<FolderNode["kind"], string> = {
@@ -247,6 +251,8 @@ function FolderRow({
                   task={task}
                   isAdmin={rest.isAdmin}
                   selected={rest.selectedId === task.id}
+                  watched={rest.isTaskWatched(task.id)}
+                  onToggleWatch={rest.onToggleWatch}
                   onSelect={rest.onSelect}
                   onAction={rest.onAction}
                 />

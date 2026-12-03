@@ -13,6 +13,8 @@ import {
   Loader2,
   Pause,
   Pencil,
+  Pin,
+  PinOff,
   Play,
   RotateCcw,
   Terminal,
@@ -22,6 +24,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/batch-api";
+import { useI18n } from "@/lib/i18n";
 import {
   fmtDateTime,
   fmtDuration,
@@ -33,6 +36,8 @@ import {
 import { statusToken } from "@/lib/status-token";
 import type { LogDto, LogPage, TaskDetail } from "@/lib/batch-types";
 import type { RunTrackingState } from "@/hooks/use-run-tracking";
+import { useTaskHealth } from "@/hooks/use-task-health";
+import { HealthPanel, RunStrip } from "./health-panel";
 import { StatusChip, type TaskAction } from "./task-card";
 
 type JobInspectorProps = {
@@ -51,6 +56,10 @@ type JobInspectorProps = {
   onAction: (action: TaskAction) => void;
   onEdit: () => void;
   onDismissTracking: () => void;
+  /** Task đang được pin trong watchlist — undefined ẩn nút. */
+  watched?: boolean;
+  /** Bật/tắt pin task đang mở. */
+  onToggleWatch?: () => void;
 };
 
 const LOG_FILTERS = [
@@ -70,21 +79,40 @@ const TIME_WINDOWS = [
 const PAGE_SIZE = 10;
 
 export function JobInspector(props: JobInspectorProps) {
-  const { detail, loading, onClose } = props;
+  const { detail, loading, onClose, watched, onToggleWatch } = props;
+  const { t } = useI18n();
   return (
     <section className="rounded-2xl border border-stone-200/80 bg-white shadow-sm">
       <div className="flex items-center justify-between border-b border-stone-100 px-4 py-3">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
           Job inspector
         </h2>
-        <button
-          type="button"
-          title="Đóng inspector"
-          onClick={onClose}
-          className="rounded-md p-1 text-stone-400 transition hover:bg-stone-100 hover:text-stone-600"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {detail && onToggleWatch !== undefined && (
+            <button
+              type="button"
+              title={watched ? t("pin.unwatchTask") : t("pin.watchTask")}
+              aria-label={watched ? t("pin.unwatchTask") : t("pin.watchTask")}
+              onClick={onToggleWatch}
+              className={cn(
+                "rounded-lg border p-1.5 transition",
+                watched
+                  ? "border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100"
+                  : "border-stone-200 bg-white text-stone-400 hover:bg-stone-50 hover:text-stone-600",
+              )}
+            >
+              {watched ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+            </button>
+          )}
+          <button
+            type="button"
+            title="Đóng inspector"
+            onClick={onClose}
+            className="rounded-md p-1 text-stone-400 transition hover:bg-stone-100 hover:text-stone-600"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
 
       {!detail ? (
@@ -96,7 +124,9 @@ export function JobInspector(props: JobInspectorProps) {
           </p>
         </div>
       ) : (
-        <InspectorBody {...props} detail={detail} />
+        /* key theo task id: useBatchPolling không reset detail.data khi đổi
+         * task — không remount sẽ flash dữ liệu của task cũ trên task mới. */
+        <InspectorBody key={detail.task.id} {...props} detail={detail} />
       )}
     </section>
   );
@@ -114,7 +144,12 @@ function InspectorBody({
   onEdit,
   onDismissTracking,
 }: JobInspectorProps & { detail: TaskDetail }) {
+  const { t } = useI18n();
   const task = detail.task;
+
+  /* --- health breakdown ("Chẩn đoán trước khi hỏng") ---
+   * Fetch khi đổi task và khi console refresh (WS event / poll tick). */
+  const health = useTaskHealth(task.id, refreshTick);
 
   /* --- execution history state (paged, filtered) --- */
   const [logFilter, setLogFilter] = useState<(typeof LOG_FILTERS)[number]["value"]>("ALL");
@@ -230,6 +265,15 @@ function InspectorBody({
           }}
         />
       )}
+
+      {/* --- 1b. Sức khỏe task (Chẩn đoán trước khi hỏng) ----------------- */}
+      <div className="mt-3">
+        <HealthPanel health={health.data} loading={health.loading} error={health.error} />
+        <RunStrip
+          statuses={(detail.recentLogs ?? []).map((log) => log.status)}
+          title={t("health.recentRunsTitle")}
+        />
+      </div>
 
       {/* --- 2. Lịch & cấu hình ------------------------------------------- */}
       <SectionTitle icon={<CalendarClock className="h-3.5 w-3.5" />}>Lịch &amp; cấu hình</SectionTitle>
