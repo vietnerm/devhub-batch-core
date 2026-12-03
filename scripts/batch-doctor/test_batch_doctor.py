@@ -111,5 +111,47 @@ class TestC05FixConcurrency(unittest.TestCase):
         self.assertEqual(0, out[0].evidence.get("fixed", 0))
 
 
+class TestC05NoClaimZombies(unittest.TestCase):
+    """Manus round 2: C05 phải bắt cả RUNNING mà CLAIMED_AT IS NULL —
+    TaskRecovery của app coi claimedAt == null là stale, query cũ bỏ sót."""
+
+    def _no_claim_rows(self):
+        return [{"id": 202, "task_name": "job-b", "worker_id": "w-b",
+                 "claimed_at": None, "timeout_seconds": 60,
+                 "requeue_on_failure": 0}]
+
+    def test_no_claim_running_rows_are_reported(self):
+        db = FakeDb(stale_rows=self._no_claim_rows())
+        out = bd.check_c05_zombie_claims(db, Cfg())
+        self.assertEqual(1, len(out))
+        ev = out[0].evidence
+        self.assertEqual(["202"], ev["no_claim_running"])
+        self.assertEqual([], ev["stale_running"])
+        self.assertNotEqual("OK", out[0].severity)
+        self.assertIn("mất CLAIMED_AT", out[0].detail)
+
+    def test_fix_predicate_covers_both_zombie_classes(self):
+        db = FakeDb(stale_rows=self._no_claim_rows(), fix_results=[1])
+        out = bd.check_c05_zombie_claims(db, Cfg(), fix=True)
+        sql, params = db.executed[0]
+        self.assertIn("CLAIMED_AT IS NULL", sql)
+        self.assertIn("CLAIMED_AT < UTC_TIMESTAMP() - INTERVAL TIMEOUT_SECONDS SECOND", sql)
+        self.assertEqual(1, out[0].evidence["fixed"])
+        self.assertEqual((202, "w-b"), params)
+
+    def test_mixed_rows_split_into_two_evidence_lists(self):
+        mixed = self._no_claim_rows() + [
+            {"id": 203, "task_name": "job-c", "worker_id": "w-c",
+             "claimed_at": "2026-12-01 00:00:00", "timeout_seconds": 60,
+             "requeue_on_failure": 0}]
+        db = FakeDb(stale_rows=mixed)
+        out = bd.check_c05_zombie_claims(db, Cfg())
+        ev = out[0].evidence
+        self.assertEqual(["202"], ev["no_claim_running"])
+        self.assertEqual(["203"], ev["stale_running"])
+        self.assertIn("1 RUNNING claim quá TIMEOUT_SECONDS", out[0].detail)
+        self.assertIn("1 RUNNING mất CLAIMED_AT", out[0].detail)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

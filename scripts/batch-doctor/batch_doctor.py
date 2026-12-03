@@ -266,18 +266,32 @@ def check_c04_purge_retention(db, cfg):
 
 
 def check_c05_zombie_claims(db, cfg, fix=False):
-    """C05 — RUNNING claim đã quá TIMEOUT_SECONDS (F-07)."""
+    """C05 — zombie RUNNING claims (F-07), hai lớp:
+      (a) RUNNING claim đã quá TIMEOUT_SECONDS;
+      (b) RUNNING nhưng CLAIMED_AT IS NULL — TaskRecovery của app coi
+          claimedAt == null là stale (manus review round 2: các query cũ
+          bỏ sót lớp này)."""
     rows = db.rows(
         "SELECT ID, TASK_NAME, WORKER_ID, CLAIMED_AT, TIMEOUT_SECONDS, REQUEUE_ON_FAILURE "
         "FROM SYS_SCHEDULED_TASKS WHERE STATUS='RUNNING' "
-        "AND CLAIMED_AT < UTC_TIMESTAMP() - INTERVAL TIMEOUT_SECONDS SECOND")
-    ev = {"stale_running": [str(r["id"]) for r in rows]}
+        "AND (CLAIMED_AT IS NULL OR CLAIMED_AT < UTC_TIMESTAMP() - INTERVAL TIMEOUT_SECONDS SECOND)")
+    no_claim = [str(r["id"]) for r in rows if r.get("claimed_at") is None]
+    stale = [str(r["id"]) for r in rows if r.get("claimed_at") is not None]
+    ev = {"stale_running": stale, "no_claim_running": no_claim}
     if not rows:
         return [Finding("C05", "F-07", "Zombie claim", "OK",
-                        "Không có RUNNING nào vượt TIMEOUT_SECONDS.", "Giữ nguyên.", ev)]
+                        "Không có RUNNING nào vượt TIMEOUT_SECONDS hay mất CLAIMED_AT.",
+                        "Giữ nguyên.", ev)]
+    parts = []
+    if stale:
+        parts.append(f"{len(stale)} RUNNING claim quá TIMEOUT_SECONDS")
+    if no_claim:
+        parts.append(f"{len(no_claim)} RUNNING mất CLAIMED_AT (claimedAt == null — "
+                     "TaskRecovery của app coi là stale)")
     f = Finding("C05", "F-07", "Zombie RUNNING claim (F-07)", "CRITICAL" if len(rows) > 5 else "WARN",
-                f"{len(rows)} RUNNING đã vượt TIMEOUT_SECONDS: worker chết hoặc kẹt — engine "
-                f"leader sẽ thu hồi trong tick kế, nếu không có leader hoạt động thì kẹt vĩnh viễn.",
+                "; ".join(parts) + ": worker chết hoặc crash giữa lúc set STATUS='RUNNING' "
+                "và ghi CLAIMED_AT — engine leader sẽ thu hồi trong tick kế, nếu không có "
+                "leader hoạt động thì kẹt vĩnh viễn.",
                 "Chờ leader thu hồi, hoặc chạy --fix để đánh dấu TIMEOUT theo đúng ngữ nghĩa "
                 "TaskRecovery (chỉ các dòng REQUEUE_ON_FAILURE=0; dòng requeue để engine xử lý).",
                 ev)
@@ -286,9 +300,10 @@ def check_c05_zombie_claims(db, cfg, fix=False):
         for r in rows:
             if int(r.get("requeue_on_failure") or 0) == 1:
                 continue
-            # PR #12 review fix 5: UPDATE tự revalidate lại điều kiện staleness
-            # ngay trong WHERE — dòng được leader thu hồi + worker khác claim
-            # lại (hoặc heartbeat làm mới claim) giữa lúc SELECT và UPDATE sẽ
+            # PR #12 review fix 5 + round 2: UPDATE tự revalidate ĐỦ cả hai
+            # lớp staleness ngay trong WHERE (claim quá timeout HOẶC mất
+            # CLAIMED_AT) — dòng được leader thu hồi + worker khác claim lại
+            # (hoặc heartbeat làm mới claim) giữa lúc SELECT và UPDATE sẽ
             # không khớp predicate nữa => affected=0, không đè phiên sống.
             fixed += db.execute(
                 "UPDATE SYS_SCHEDULED_TASKS SET STATUS='TIMEOUT', CLAIMED_AT=NULL, "
@@ -296,7 +311,7 @@ def check_c05_zombie_claims(db, cfg, fix=False):
                 "LAST_TRIGGERED_BY=NULL, LAST_TRIGGER_PARAMS=NULL, PRE_RUN_STATUS=NULL "
                 "WHERE ID=%s AND STATUS='RUNNING' AND REQUEUE_ON_FAILURE=0 "
                 "AND (WORKER_ID IS NULL OR WORKER_ID = %s) "
-                "AND CLAIMED_AT < UTC_TIMESTAMP() - INTERVAL TIMEOUT_SECONDS SECOND",
+                "AND (CLAIMED_AT IS NULL OR CLAIMED_AT < UTC_TIMESTAMP() - INTERVAL TIMEOUT_SECONDS SECOND)",
                 (r["id"], r.get("worker_id"),))
         f.recommendation += f" [ĐÃ FIX: {fixed} dòng → TIMEOUT]"
         f.evidence["fixed"] = fixed
