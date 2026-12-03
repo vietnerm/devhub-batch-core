@@ -171,11 +171,12 @@ function Field({ label, value, wide, tone }: {
   );
 }
 
-/** Mini run-strip from the inspector's recent logs (newest first). */
-export function RunStrip({ statuses }: { statuses: string[] }) {
+/** Mini run-strip from the inspector's recent logs (newest first).
+ *  `title` truyền từ caller qua i18n — component này đứng ngoài provider t(). */
+export function RunStrip({ statuses, title }: { statuses: string[]; title?: string }) {
   if (statuses.length === 0) return null;
   return (
-    <div className="mt-2 flex items-center gap-1" title="10 lần chạy gần nhất">
+    <div className="mt-2 flex items-center gap-1" title={title ?? "10 lần chạy gần nhất"}>
       {statuses.slice(0, 10).map((status, index) => (
         <span
           key={index}

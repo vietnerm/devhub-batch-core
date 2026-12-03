@@ -13,7 +13,6 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -67,12 +66,14 @@ public class HealthScoreService {
             throw ApiException.notFound("Không tìm thấy task #" + taskId + " (task " + taskId + " does not exist)");
         }
         List<TerminalRun> runs = dao.terminalRuns(List.of(taskId)).getOrDefault(taskId, List.of());
-        ScoreLevel scoreLevel = quickScore(task.getStatus(), runs);
+        // Compute đúng một lần cho cả score, factors và suggestions — pure
+        // function nên gọi 3 lần vẫn đúng kết quả, nhưng 1 lần là contract rõ.
+        Computed c = compute(task.getStatus(), runs);
         return new TaskHealth(
                 task.getId(), task.getTaskName(), task.getStatus(),
-                scoreLevel.score(), scoreLevel.level(), LocalDateTime.now(),
-                factors(task.getStatus(), runs),
-                suggestions(task.getStatus(), runs));
+                c.score(), c.level(), LocalDateTime.now(),
+                factors(c),
+                suggestions(task.getStatus(), c));
     }
 
     /** Compact (score, level) per page row — used by TaskQueryDao to stamp TaskDto. */
@@ -136,14 +137,12 @@ public class HealthScoreService {
                 Math.round(successRate * 1000.0) / 10.0, avg, recent, older, slowdownPct, lastFailure);
     }
 
-    private HealthFactors factors(String taskStatus, List<TerminalRun> runs) {
-        Computed c = compute(taskStatus, runs);
+    private HealthFactors factors(Computed c) {
         return new HealthFactors(c.runsWindow(), c.successRatePct(), c.avgDurationMs(),
                 c.recentAvgDurationMs(), c.olderAvgDurationMs(), c.durationSlowdownPct(), c.lastFailureAt());
     }
 
-    private List<Suggestion> suggestions(String taskStatus, List<TerminalRun> runs) {
-        Computed c = compute(taskStatus, runs);
+    private List<Suggestion> suggestions(String taskStatus, Computed c) {
         List<Suggestion> out = new ArrayList<>();
         if (ERROR_STATUSES.contains(taskStatus)) {
             out.add(new Suggestion(SUG_STATUS_ERROR,

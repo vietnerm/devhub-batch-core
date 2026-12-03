@@ -142,6 +142,7 @@ function InspectorBody({
   onEdit,
   onDismissTracking,
 }: JobInspectorProps & { detail: TaskDetail }) {
+  const { t } = useI18n();
   const task = detail.task;
 
   /* --- health breakdown ("Chẩn đoán trước khi hỏng") ---
@@ -266,7 +267,10 @@ function InspectorBody({
       {/* --- 1b. Sức khỏe task (Chẩn đoán trước khi hỏng) ----------------- */}
       <div className="mt-3">
         <HealthPanel health={health.data} loading={health.loading} error={health.error} />
-        <RunStrip statuses={(detail.recentLogs ?? []).map((log) => log.status)} />
+        <RunStrip
+          statuses={(detail.recentLogs ?? []).map((log) => log.status)}
+          title={t("health.recentRunsTitle")}
+        />
       </div>
 
       {/* --- 2. Lịch & cấu hình ------------------------------------------- */}
