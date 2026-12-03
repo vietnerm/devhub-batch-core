@@ -5,6 +5,10 @@ services:
       # F-11: không còn giá trị mặc định — bắt buộc đặt trong .env cùng thư mục
       # (compose sẽ báo lỗi và dừng nếu thiếu biến).
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      # Manus review round 2: init script (docker-entrypoint-initdb.d) yêu cầu
+      # BATCH_DB_PASSWORD — không truyền vào service mysql thì lần khởi tạo
+      # datadir ĐẦU TIÊN sẽ fail (check `:?` trong script dừng container).
+      BATCH_DB_PASSWORD: ${BATCH_DB_PASSWORD:?set BATCH_DB_PASSWORD in .env}
       MYSQL_DATABASE: devhub_rbac
       TZ: Asia/Ho_Chi_Minh
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
