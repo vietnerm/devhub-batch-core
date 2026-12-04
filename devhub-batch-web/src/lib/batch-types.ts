@@ -38,6 +38,10 @@ export interface TaskDto {
   jobSite: string | null;
   jobSystem: string | null;
   jobFunction: string | null;
+  /** Health score 0..100 (null = chưa có lần chạy terminal nào) — list rows only. */
+  healthScore: number | null;
+  /** HEALTHY | DEGRADED | CRITICAL | UNKNOWN. */
+  healthLevel: string | null;
 }
 
 export interface TaskPage {
@@ -234,6 +238,37 @@ export interface JobCatalogResponse {
   orphanCount: number;
 }
 
+/* --- Task Health Score ("Chẩn đoán trước khi hỏng", /api/tasks/{id}/health) --- */
+
+/** Aggregated factors behind the score. */
+export interface HealthFactors {
+  runsWindow: number;
+  successRatePct: number;
+  avgDurationMs: number | null;
+  recentAvgDurationMs: number | null;
+  olderAvgDurationMs: number | null;
+  durationSlowdownPct: number | null;
+  lastFailureAt: string | null;
+}
+
+/** Actionable hint — code is stable (UI maps to i18n), message is fallback text. */
+export interface HealthSuggestion {
+  code: string;
+  message: string;
+}
+
+/** Response of GET /api/tasks/{id}/health. */
+export interface TaskHealth {
+  taskId: number;
+  taskName: string;
+  status: string;
+  score: number | null;
+  level: "HEALTHY" | "DEGRADED" | "CRITICAL" | "UNKNOWN" | string;
+  computedAt: string;
+  factors: HealthFactors;
+  suggestions: HealthSuggestion[];
+}
+
 /* --- First-run Setup (/api/setup/*) --- */
 
 /** Response of GET /api/setup/status. */
@@ -242,6 +277,50 @@ export interface SetupStatus {
   bootstrapTokenConfigured: boolean;
   setupLocked: boolean;
   profile: string;
+}
+
+/* --- Watchlist ("Theo dõi của tôi", /api/watchlist) --- */
+
+/** One pinned row of SYS_USER_WATCHLIST. */
+export interface WatchlistItem {
+  id: number;
+  username: string;
+  entityType: "TASK" | "WORKER" | string;
+  entityId: string;
+  createdAt: string | null;
+}
+
+/** Pinned task + health snapshot (last 10 terminal runs). */
+export interface TaskWatch {
+  id: number;
+  taskName: string;
+  status: string;
+  workerId: string | null;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  runsWindow: number;
+  successWindow: number;
+  successRatePct: number;
+  avgDurationMs: number | null;
+}
+
+/** Pinned worker + heartbeat snapshot. */
+export interface WorkerWatch {
+  workerId: string;
+  status: string;
+  machineName: string;
+  lastHeartbeatAt: string | null;
+  currentTaskId: number | null;
+  currentTaskName: string | null;
+}
+
+/** Response of GET /api/watchlist/detail — widget data + missing reporting. */
+export interface WatchlistDetail {
+  tasks: TaskWatch[];
+  workers: WorkerWatch[];
+  missingTasks: number[];
+  missingWorkers: string[];
+  generatedAt: string;
 }
 
 /** Response of POST /api/setup/db-test (DbProbe.Result). */

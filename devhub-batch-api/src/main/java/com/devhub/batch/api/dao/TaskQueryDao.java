@@ -1,8 +1,11 @@
 package com.devhub.batch.api.dao;
 
 import com.devhub.batch.api.dao.map.TaskRowMapper;
+import com.devhub.batch.api.dto.HealthDtos.ScoreLevel;
+import com.devhub.batch.api.dto.HealthDtos.TerminalRun;
 import com.devhub.batch.api.dto.TaskDtos.TaskDto;
 import com.devhub.batch.api.dto.TaskDtos.TaskPage;
+import com.devhub.batch.api.service.HealthScoreService;
 import org.springframework.stereotype.Repository;
 import vn.io.devhub.flowsql.DataSet;
 import vn.io.devhub.flowsql.Rows;
@@ -12,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Read model over SYS_SCHEDULED_TASKS — pagination/search/stats the scheduler
@@ -26,10 +30,15 @@ public class TaskQueryDao {
 
     private final DataSet db;
     private final TaskRowMapper taskMapper;
+    private final HealthScoreService healthScoreService;
+    private final HealthScoreDao healthScoreDao;
 
-    public TaskQueryDao(DataSet db, TaskRowMapper taskMapper) {
+    public TaskQueryDao(DataSet db, TaskRowMapper taskMapper,
+                        HealthScoreService healthScoreService, HealthScoreDao healthScoreDao) {
         this.db = db;
         this.taskMapper = taskMapper;
+        this.healthScoreService = healthScoreService;
+        this.healthScoreDao = healthScoreDao;
     }
 
     public TaskPage page(String status, String q, int page, int size, String sort, String dir) {
@@ -63,7 +72,23 @@ public class TaskQueryDao {
         args.put("off", (long) Math.max(0, page - 1) * size);
 
         List<TaskDto> items = taskMapper.fromRows(db.query(sql, args));
+        items = stampHealth(items);
         return new TaskPage(items, total, page, size);
+    }
+
+    /**
+     * Health stamp cho từng row (score + level) — một window query cho cả
+     * page thay vì per-task; null score khi task chưa từng chạy terminal.
+     */
+    private List<TaskDto> stampHealth(List<TaskDto> items) {
+        if (items.isEmpty()) return items;
+        List<Long> ids = items.stream().map(TaskDto::id).collect(Collectors.toList());
+        Map<Long, List<TerminalRun>> runsByTask = healthScoreDao.terminalRuns(ids);
+        return items.stream().map(item -> {
+            ScoreLevel score = healthScoreService.quickScore(
+                    item.status(), runsByTask.getOrDefault(item.id(), List.of()));
+            return item.withHealth(score.score(), score.level());
+        }).collect(Collectors.toList());
     }
 
     public Map<String, Long> countByStatus() {

@@ -1,9 +1,10 @@
 "use client";
 
-import { Activity, Radio } from "lucide-react";
+import { Activity, Pin, PinOff, Radio } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fmtRelative } from "@/lib/batch-format";
 import type { WorkerDto } from "@/lib/batch-types";
+import { useI18n } from "@/lib/i18n";
 import { Skeleton } from "@/components/ui/skeleton";
 
 const DOT: Record<string, string> = {
@@ -21,9 +22,13 @@ const STATUS_HINT: Record<string, string> = {
 type WorkerMonitorProps = {
   workers: WorkerDto[];
   loading: boolean;
+  /** Worker id đang được pin trong watchlist (optional — trang chỉ xem). */
+  isWorkerWatched?: (id: string) => boolean;
+  /** Bật/tắt pin worker (optional — undefined ẩn nút). */
+  onToggleWatch?: (worker: WorkerDto) => void;
 };
 
-export function WorkerMonitor({ workers, loading }: WorkerMonitorProps) {
+export function WorkerMonitor({ workers, loading, isWorkerWatched, onToggleWatch }: WorkerMonitorProps) {
   return (
     <section className="rounded-2xl border border-stone-200/80 bg-white shadow-sm">
       <div className="flex items-center justify-between border-b border-stone-100 px-4 py-3">
@@ -46,7 +51,12 @@ export function WorkerMonitor({ workers, loading }: WorkerMonitorProps) {
           </p>
         ) : (
           workers.map((worker) => (
-            <WorkerCard key={worker.workerId} worker={worker} />
+            <WorkerCard
+              key={worker.workerId}
+              worker={worker}
+              watched={isWorkerWatched?.(worker.workerId)}
+              onToggleWatch={onToggleWatch}
+            />
           ))
         )}
       </div>
@@ -54,13 +64,40 @@ export function WorkerMonitor({ workers, loading }: WorkerMonitorProps) {
   );
 }
 
-function WorkerCard({ worker }: { worker: WorkerDto }) {
+function WorkerCard({
+  worker,
+  watched,
+  onToggleWatch,
+}: {
+  worker: WorkerDto;
+  watched?: boolean;
+  onToggleWatch?: (worker: WorkerDto) => void;
+}) {
+  const { t } = useI18n();
   const dot = DOT[worker.status] ?? "bg-stone-400";
   return (
     <div className="rounded-xl border border-stone-200/80 bg-white p-3">
-      <div className="flex items-center gap-2">
-        <span className={cn("inline-block h-2 w-2 rounded-full", dot)} />
-        <p className="text-sm font-semibold text-stone-800">{worker.workerId}</p>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className={cn("inline-block h-2 w-2 shrink-0 rounded-full", dot)} />
+          <p className="min-w-0 truncate text-sm font-semibold text-stone-800">{worker.workerId}</p>
+        </div>
+        {onToggleWatch !== undefined && (
+          <button
+            type="button"
+            title={watched ? t("pin.unwatchWorker") : t("pin.watchWorker")}
+            aria-label={watched ? t("pin.unwatchWorker") : t("pin.watchWorker")}
+            onClick={() => onToggleWatch(worker)}
+            className={cn(
+              "rounded-lg border p-1.5 transition",
+              watched
+                ? "border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100"
+                : "border-stone-200 bg-white text-stone-400 hover:bg-stone-50 hover:text-stone-600",
+            )}
+          >
+            {watched ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+          </button>
+        )}
       </div>
       <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
         {STATUS_HINT[worker.status] ?? worker.status}

@@ -16,15 +16,33 @@ public interface TaskRepository {
     ScheduledTask findById(Long id);
     ScheduledTask save(ScheduledTask task);
     void updateStatus(Long taskId, String status);
-    void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status);
+    /**
+     * Finalize a finished run: persist last/next run and clear the claim.
+     *
+     * F-07/G4 (PR #12 review fix 1) + round 2 (claim token): finalize chỉ ghi
+     * được khi row còn STATUS='RUNNING' VÀ claim của chính caller: WORKER_ID
+     * khớp VÀ CLAIM_TOKEN khớp theo nghĩa NULL-safe. WORKER_ID thôi là chưa đủ
+     * — cùng một worker claim lại task (sau recovery/requeue) tạo claim MỚI với
+     * token MỚI; finalize trễ của lần chạy cũ (token cũ) phải no-op thay vì đè
+     * lên phiên RUNNING mới. Token null chỉ khớp row legacy chưa từng có token
+     * (trước migration). workerId=null chỉ dành cho test/legacy — khi đó chỉ
+     * còn fence STATUS='RUNNING'.
+     */
+    default void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status) {
+        updateAfterRun(taskId, lastRun, nextRun, status, null, null, null);
+    }
 
     /**
      * Same as above, also persisting the dead-letter counter. attemptCount null
      * keeps the current ATTEMPT_COUNT; 0 resets it after a success.
      */
     default void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status, Integer attemptCount) {
-        updateAfterRun(taskId, lastRun, nextRun, status);
+        updateAfterRun(taskId, lastRun, nextRun, status, attemptCount, null, null);
     }
+
+    /** Canonical form: attemptCount + claim fence (workerId + claim token). */
+    void updateAfterRun(Long taskId, LocalDateTime lastRun, LocalDateTime nextRun, String status,
+                        Integer attemptCount, String workerId, String claimToken);
     /** Leader-only: move an unclaimed, overdue task forward per its misfire policy. */
     void updateNextRunAt(Long taskId, LocalDateTime nextRunAt);
     void delete(Long taskId);
@@ -40,15 +58,32 @@ public interface TaskRepository {
      *       status is preserved into PRE_RUN_STATUS so the run can restore it.</li>
      * </ul>
      * A RUNNING row is never claimable — concurrent runs are impossible.
+     *
+     * Returns the claim token of the winning claim (null khi claim thua).
+     * Token phải được truyền nguyên vẹn vào {@link #updateAfterRun} — fence
+     * per-claim (PR #12 review round 2): WORKER_ID không phân biệt hai lần
+     * claim của cùng một worker, CLAIM_TOKEN thì có.
      */
-    boolean claimTask(Long taskId, String workerId, LocalDateTime staleClaimBefore);
+    String claimTask(Long taskId, String workerId, LocalDateTime staleClaimBefore);
     void clearTaskClaim(Long taskId);
 
     /**
      * Marks a stale RUNNING run. With requeueNextRun null the task ends as
      * TIMEOUT; otherwise it returns to SCHEDULED at the given time.
+     *
+     * Round 3 (PR #12 review): fence theo claim identity — {@code claimToken}
+     * là token của claim mà caller ĐÃ ĐỌC (từ findRunningTasks). Chỉ row vẫn
+     * còn RUNNING với đúng claim đó mới được chuyển trạng thái; nếu claim cũ
+     * hoàn tất và lần chạy mới được claim giữa lúc đọc và UPDATE, UPDATE trượt
+     * (token khác) — lần chạy mới không bị đánh TIMEOUT, không bị dọn claim.
+     * Guard NULL-safe giống {@link #updateAfterRun}: token null chỉ khớp row
+     * legacy chưa từng có token.
+     *
+     * @return true khi update thực sự chuyển trạng thái (caller chỉ được tính
+     *         affected và ghi log timeout khi true — false nghĩa là fence trượt).
      */
-    void markTaskTimeout(Long taskId, String byWorkerId, String message, LocalDateTime requeueNextRun);
+    boolean markTaskTimeout(Long taskId, String byWorkerId, String message, LocalDateTime requeueNextRun,
+                            String claimToken);
 
     void saveLog(Long taskId, String status, String result, String error);
     void saveExecutionLog(Long taskId, String workerId, String status, String result, String error,

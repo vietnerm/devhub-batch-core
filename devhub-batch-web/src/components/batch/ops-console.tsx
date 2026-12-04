@@ -19,6 +19,7 @@ import { api } from "@/lib/batch-api";
 import { useBatchPolling } from "@/hooks/use-batch-polling";
 import { useJobPrefill } from "@/hooks/use-job-prefill";
 import { useRunTracking, deriveRunPhase, type RunTrackingState } from "@/hooks/use-run-tracking";
+import { useWatchlist } from "@/hooks/use-watchlist";
 import { onBatchEvent, reconnectNow } from "@/lib/batch-events";
 import type { SocketStatus } from "@/lib/batch-events";
 import type { StatsSummary, TaskDetail, TaskDto, TriggerResponse, WorkerDto } from "@/lib/batch-types";
@@ -32,6 +33,8 @@ import { WorkerMonitor } from "./worker-monitor";
 import { JobInspector } from "./job-inspector";
 import { RunDialog } from "./run-dialog";
 import { TaskFormDialog } from "./task-form-dialog";
+import { WatchlistWidget } from "./watchlist-widget";
+import { NotificationBell } from "./notification-bell";
 import type { TaskAction } from "./task-card";
 
 type OpsConsoleProps = {
@@ -73,6 +76,67 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const { tracked, beginTracking, stopTracking } = useRunTracking();
   const runDoneToasted = useRef<string | null>(null);
+
+  /* --- Watchlist ("Theo dõi của tôi") + alert in-app ----------------------
+   * Pin task/worker cho widget dashboard; alert derive phía client từ
+   * snapshot (task lỗi, worker mất heartbeat, pin thiếu entity) — bell +
+   * toast chỉ bắn cho cảnh báo MỚI sau lần load đầu (useWatchlist). */
+  const watchlist = useWatchlist(true);
+  const wt = watchlist.t;
+
+  const toggleTaskWatch = useCallback(
+    async (task: TaskDto) => {
+      const type = "TASK" as const;
+      const entityId = String(task.id);
+      if (watchlist.isTaskWatched(task.id)) {
+        try {
+          await watchlist.removeWatch(type, entityId);
+          toast.success(wt("toast.watchRemoved"), { description: task.taskName });
+        } catch (e) {
+          toast.error(wt("toast.watchRemoveFailed"), {
+            description: e instanceof Error ? e.message : task.taskName,
+          });
+        }
+      } else {
+        try {
+          await watchlist.addWatch(type, entityId);
+          toast.success(wt("toast.watchAdded"), { description: wt("toast.watchAdded.desc") });
+        } catch (e) {
+          toast.error(wt("toast.watchAddFailed"), {
+            description: e instanceof Error ? e.message : task.taskName,
+          });
+        }
+      }
+    },
+    [watchlist, wt],
+  );
+
+  const toggleWorkerWatch = useCallback(
+    async (worker: WorkerDto) => {
+      const type = "WORKER" as const;
+      const entityId = worker.workerId;
+      if (watchlist.isWorkerWatched(worker.workerId)) {
+        try {
+          await watchlist.removeWatch(type, entityId);
+          toast.success(wt("toast.watchRemoved"), { description: worker.workerId });
+        } catch (e) {
+          toast.error(wt("toast.watchRemoveFailed"), {
+            description: e instanceof Error ? e.message : worker.workerId,
+          });
+        }
+      } else {
+        try {
+          await watchlist.addWatch(type, entityId);
+          toast.success(wt("toast.watchAdded"), { description: wt("toast.watchAdded.desc") });
+        } catch (e) {
+          toast.error(wt("toast.watchAddFailed"), {
+            description: e instanceof Error ? e.message : worker.workerId,
+          });
+        }
+      }
+    },
+    [watchlist, wt],
+  );
 
   /* --- "Lên lịch cho job này" từ trang Danh mục Job (?job=<FQN>) ----------
    * Reactive qua useSearchParams (useJobPrefill): CTA client-side từ /jobs,
@@ -186,6 +250,15 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
     [isDesktop],
   );
 
+  // Widget watchlist chỉ có task id — chọn theo id (detail poll sẽ nạp).
+  const selectTaskById = useCallback(
+    (id: number) => {
+      setSelectedId(id);
+      if (!isDesktop) setMobileInspectorOpen(true);
+    },
+    [isDesktop],
+  );
+
   // --- "Task biến mất khỏi board" giải thích -------------------------------
   // The inspector keeps polling the selected task by id, so a state change is
   // visible even when the status filter removes the card from the board. Track
@@ -286,6 +359,11 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
       refreshTick={refreshTick}
       tracked={trackedPhase}
       highlightLogId={highlightLogId}
+      watched={selectedId !== null ? watchlist.isTaskWatched(selectedId) : undefined}
+      onToggleWatch={() => {
+        const task = detail.data?.task ?? null;
+        if (task) void toggleTaskWatch(task);
+      }}
       onClose={() => {
         setSelectedId(null);
         setMobileInspectorOpen(false);
@@ -333,6 +411,12 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
               {pill.label}
             </span>
           </Badge>
+          <NotificationBell
+            alerts={watchlist.alerts}
+            unreadAlerts={watchlist.unreadAlerts}
+            onMarkRead={watchlist.markRead}
+            t={watchlist.t}
+          />
           <Button
             variant="outline"
             className="h-9 gap-2 rounded-xl"
@@ -459,17 +543,31 @@ export function OpsConsole({ isAdmin, socketStatus }: OpsConsoleProps) {
             if (action === "delete") setArmedDeleteId(task.id);
             void runAction(action, task);
           }}
+          isTaskWatched={watchlist.isTaskWatched}
+          onToggleWatch={(task) => void toggleTaskWatch(task)}
         />
 
         <div className="hidden xl:block xl:sticky xl:top-20 xl:max-h-[calc(100vh-6rem)] xl:self-start xl:space-y-4 xl:overflow-y-auto xl:pr-1">
-          <WorkerMonitor workers={workers.data ?? []} loading={workers.loading} />
+          <WatchlistWidget watchlist={watchlist} onSelectTask={selectTaskById} />
+          <WorkerMonitor
+            workers={workers.data ?? []}
+            loading={workers.loading}
+            isWorkerWatched={watchlist.isWorkerWatched}
+            onToggleWatch={(worker) => void toggleWorkerWatch(worker)}
+          />
           {inspector}
         </div>
       </div>
 
       {/* Mobile/tablet: worker summary below the board */}
-      <div className="mt-4 xl:hidden">
-        <WorkerMonitor workers={workers.data ?? []} loading={workers.loading} />
+      <div className="mt-4 xl:hidden space-y-4">
+        <WatchlistWidget watchlist={watchlist} onSelectTask={selectTaskById} />
+        <WorkerMonitor
+          workers={workers.data ?? []}
+          loading={workers.loading}
+          isWorkerWatched={watchlist.isWorkerWatched}
+          onToggleWatch={(worker) => void toggleWorkerWatch(worker)}
+        />
       </div>
 
       {/* Mobile/tablet inspector: slide-over panel (keeps the selected task). */}

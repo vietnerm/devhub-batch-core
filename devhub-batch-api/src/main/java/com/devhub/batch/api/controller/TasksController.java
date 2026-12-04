@@ -2,6 +2,7 @@ package com.devhub.batch.api.controller;
 
 import com.devhub.batch.api.dao.LogQueryDao;
 import com.devhub.batch.api.dao.TaskQueryDao;
+import com.devhub.batch.api.dto.HealthDtos.TaskHealth;
 import com.devhub.batch.api.dto.MonitorDtos.LogPage;
 import com.devhub.batch.api.dto.TaskDtos.CreateTaskRequest;
 import com.devhub.batch.api.dto.TaskDtos.TaskDetail;
@@ -11,6 +12,7 @@ import com.devhub.batch.api.dto.TaskDtos.TriggerResponse;
 import com.devhub.batch.api.dto.TaskDtos.TriggerTaskRequest;
 import com.devhub.batch.api.dto.TaskDtos.UpdateTaskRequest;
 import com.devhub.batch.api.security.AuthUser;
+import com.devhub.batch.api.service.HealthScoreService;
 import com.devhub.batch.api.service.TaskService;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -36,11 +38,14 @@ public class TasksController {
     private final TaskService taskService;
     private final TaskQueryDao queryDao;
     private final LogQueryDao logQueryDao;
+    private final HealthScoreService healthScoreService;
 
-    public TasksController(TaskService taskService, TaskQueryDao queryDao, LogQueryDao logQueryDao) {
+    public TasksController(TaskService taskService, TaskQueryDao queryDao, LogQueryDao logQueryDao,
+                           HealthScoreService healthScoreService) {
         this.taskService = taskService;
         this.queryDao = queryDao;
         this.logQueryDao = logQueryDao;
+        this.healthScoreService = healthScoreService;
     }
 
     @GetMapping
@@ -58,6 +63,16 @@ public class TasksController {
     @GetMapping("/{id}")
     public TaskDetail detail(@PathVariable Long id) {
         return taskService.detail(id);
+    }
+
+    /**
+     * Health breakdown ("Chẩn đoán trước khi hỏng"): score 0..100 (null khi
+     * chưa có lần chạy), level, factors (success rate, duration trend) và
+     * suggestions hành động. Điểm rút gọn đã nằm trên TaskDto (list rows).
+     */
+    @GetMapping("/{id}/health")
+    public TaskHealth health(@PathVariable Long id) {
+        return healthScoreService.healthFor(id);
     }
 
     /** Paged execution history: status filter (SUCCESS/FAILED/TIMEOUT), time window, runId. */

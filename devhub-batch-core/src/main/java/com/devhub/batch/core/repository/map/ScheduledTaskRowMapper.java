@@ -50,6 +50,7 @@ public interface ScheduledTaskRowMapper {
         t.setTimeoutSeconds(Rows.getInt(row, "TIMEOUT_SECONDS", 0));
         t.setWorkerId(Rows.str(row, "WORKER_ID"));
         t.setClaimedAt(RowValues.asLocalDateTime(Rows.get(row, "CLAIMED_AT")));
+        t.setClaimToken(Rows.str(row, "CLAIM_TOKEN"));
         t.setParameters(Rows.str(row, "PARAMETERS"));
         t.setLastTriggerId(Rows.str(row, "LAST_TRIGGER_ID"));
         t.setLastTriggerType(Rows.str(row, "LAST_TRIGGER_TYPE"));

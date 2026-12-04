@@ -10,6 +10,8 @@ flowsql:
       max-pool-size: ${DB_POOL_SIZE:10}
       min-idle: 2
       slow-query-ms: 500
+      # F-11/§5.4: cảnh báo connection bị giữ quá 5 giây (leak detection).
+      leak-detection-ms: 5000
 
 batch:
   # MySQL deployments: core DatabaseMigrator applies V20260815__batch_core_schema.sql.

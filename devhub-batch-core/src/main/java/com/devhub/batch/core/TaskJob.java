@@ -86,7 +86,8 @@ public class TaskJob implements Runnable {
         }
 
         LocalDateTime staleClaimBefore = Times.nowUtc().minusSeconds(task.effectiveTimeoutSeconds());
-        if (!repo.claimTask(taskId, workerId, staleClaimBefore)) {
+        String claimToken = repo.claimTask(taskId, workerId, staleClaimBefore);
+        if (claimToken == null) {
             log.info("event=task.claim_skipped taskId={}", taskId);
             return;
         }
@@ -187,7 +188,7 @@ public class TaskJob implements Runnable {
             } else {
                 nextStatus = "ERROR";
             }
-            repo.updateAfterRun(taskId, finished, nextRun, nextStatus, newAttempt);
+            repo.updateAfterRun(taskId, finished, nextRun, nextStatus, newAttempt, workerId, claimToken);
 
             span.setAttribute("devhub.batch.status", nextStatus);
             span.setAttribute("devhub.outcome", success ? "success" : "server_error");

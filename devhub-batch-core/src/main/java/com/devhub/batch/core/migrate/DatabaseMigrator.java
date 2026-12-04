@@ -2,6 +2,7 @@ package com.devhub.batch.core.migrate;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import vn.io.devhub.flowsql.DBType;
 import vn.io.devhub.flowsql.DataSet;
 import vn.io.devhub.flowsql.Rows;
 
@@ -15,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.jar.JarEntry;
@@ -45,14 +47,30 @@ public final class DatabaseMigrator {
     public synchronized List<String> migrate() {
         List<String> applied = new ArrayList<>();
         db.inTransaction(() -> {
-            ensureRegistry();
-            Set<String> done = alreadyApplied();
-            for (String script : scanScripts()) {
-                if (done.contains(script)) continue;
-                apply(script);
-                markApplied(script);
-                applied.add(script);
-                log.info("event=migration.applied version={}", script);
+            // F-13: N node khởi động cùng lúc không được chạy guarded-ALTER song
+            // song — advisory lock giữ trên chính kết nối của thread-bound
+            // transaction FlowSQL (điều kiện thiết kế trong javadoc class).
+            boolean lockSupported = db.dbType() != DBType.H2; // H2 demo/IT: không có GET_LOCK
+            if (lockSupported) {
+                Object got = db.queryScalar("SELECT GET_LOCK('devhub-batch-migrate', 120)", Map.of());
+                if (!(got instanceof Number n) || n.intValue() != 1) {
+                    throw new IllegalStateException("migration lock timeout: node khác đang migrate");
+                }
+            }
+            try {
+                ensureRegistry();
+                Set<String> done = alreadyApplied();
+                for (String script : scanScripts()) {
+                    if (done.contains(script)) continue;
+                    apply(script);
+                    markApplied(script);
+                    applied.add(script);
+                    log.info("event=migration.applied version={}", script);
+                }
+            } finally {
+                if (lockSupported) {
+                    db.execute("SELECT RELEASE_LOCK('devhub-batch-migrate')");
+                }
             }
         });
         return applied;

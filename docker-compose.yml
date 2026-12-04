@@ -2,12 +2,19 @@ services:
   mysql:
     image: mysql:8.4
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-devhub_root_pw}
+      # F-11: không còn giá trị mặc định — bắt buộc đặt trong .env cùng thư mục
+      # (compose sẽ báo lỗi và dừng nếu thiếu biến).
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      # Manus review round 2: init script (docker-entrypoint-initdb.d) yêu cầu
+      # BATCH_DB_PASSWORD — không truyền vào service mysql thì lần khởi tạo
+      # datadir ĐẦU TIÊN sẽ fail (check `:?` trong script dừng container).
+      BATCH_DB_PASSWORD: ${BATCH_DB_PASSWORD:?set BATCH_DB_PASSWORD in .env}
       MYSQL_DATABASE: devhub_rbac
       TZ: Asia/Ho_Chi_Minh
     command: --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_ai_ci
     volumes:
       - mysql-data:/var/lib/mysql
+      - ./scripts/mysql/init-app-user.sh:/docker-entrypoint-initdb.d/10-init-app-user.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h localhost -p\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
       interval: 5s
@@ -22,12 +29,18 @@ services:
         condition: service_healthy
     environment:
       SPRING_PROFILES_ACTIVE: mysql
-      DB_URL: jdbc:mysql://mysql:3306/devhub_rbac
-      DB_USERNAME: root
-      BATCH_DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-devhub_root_pw}
-      BATCH_API_ADMIN_PASSWORD: ${BATCH_API_ADMIN_PASSWORD:-admin123}
-      BATCH_API_VIEWER_PASSWORD: ${BATCH_API_VIEWER_PASSWORD:-viewer123}
-      BATCH_API_JWT_SECRET_HEX: ${BATCH_API_JWT_SECRET_HEX:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      DB_URL: jdbc:mysql://mysql:3306/devhub_rbac?sslMode=REQUIRED&allowPublicKeyRetrieval=true
+      # F-11 (PR #12 review fix 2): batch_app có DML + DDL scope trong schema
+      # devhub_rbac (không root, không cross-db) — đủ cho core DatabaseMigrator
+      # tự chạy migration khi BATCH_MIGRATE_ON_STARTUP=true (mặc định).
+      # DML-only thuần: đặt BATCH_MIGRATE_ON_STARTUP=false, chạy migration
+      # out-of-band bằng user DDL riêng. Volume CŨ (datadir đã có dữ liệu)
+      # bỏ qua init script — cấp quyền theo scripts/mysql/README.md.
+      DB_USERNAME: batch_app
+      BATCH_DB_PASSWORD: ${BATCH_DB_PASSWORD:?set BATCH_DB_PASSWORD in .env}
+      BATCH_API_ADMIN_PASSWORD: ${BATCH_API_ADMIN_PASSWORD:?set BATCH_API_ADMIN_PASSWORD in .env}
+      BATCH_API_VIEWER_PASSWORD: ${BATCH_API_VIEWER_PASSWORD:?set BATCH_API_VIEWER_PASSWORD in .env}
+      BATCH_API_JWT_SECRET_HEX: ${BATCH_API_JWT_SECRET_HEX:?set BATCH_API_JWT_SECRET_HEX in .env}
       WORKER_ID: batch-api-node
       TZ: Asia/Ho_Chi_Minh
     ports:
