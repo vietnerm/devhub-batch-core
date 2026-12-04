@@ -68,9 +68,10 @@ class DatabaseMigratorTest {
         FakeDataSet db = new FakeDataSet(DBType.MYSQL, true);
         List<String> applied = new DatabaseMigrator(db).migrate();
 
-        // 6 script migration trên classpath (3 gốc + V20260818 watchlist
-        // + V20261202 hot-path indexes + V20261203 claim token).
-        assertEquals(6, applied.size());
+        // 7 script migration trên classpath (3 gốc + V20260818 watchlist
+        // + V20261202 hot-path indexes + V20261203 claim token
+        // + V20261204 batch source file).
+        assertEquals(7, applied.size());
         int lockAt = indexOfContaining(db.executed, LOCK_SQL);
         int registryAt = indexOfContaining(db.executed, REGISTRY_SQL);
         assertTrue(lockAt >= 0, "phải có GET_LOCK");
@@ -79,6 +80,7 @@ class DatabaseMigratorTest {
                 "RELEASE_LOCK phải là câu cuối (finally), sau markApplied INSERT");
         assertTrue(applied.contains("V20261202__hotpath_indexes.sql"));
         assertTrue(applied.contains("V20261203__claim_token.sql"));
+        assertTrue(applied.contains("V20261204__batch_source_file.sql"));
     }
 
     @Test
@@ -100,7 +102,7 @@ class DatabaseMigratorTest {
     void h2Type_skipsAdvisoryLockEntirely() {
         FakeDataSet db = new FakeDataSet(DBType.H2, true);
         List<String> applied = new DatabaseMigrator(db).migrate();
-        assertEquals(6, applied.size());
+        assertEquals(7, applied.size());
         assertFalse(db.executed.contains(LOCK_SQL), "H2 demo không có GET_LOCK");
         assertFalse(db.executed.contains(RELEASE_SQL));
         assertTrue(indexOfContaining(db.executed, REGISTRY_SQL) >= 0);
