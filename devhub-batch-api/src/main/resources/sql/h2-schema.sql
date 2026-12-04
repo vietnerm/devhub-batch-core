@@ -115,6 +115,30 @@ CREATE TABLE IF NOT EXISTS SYS_USER_WATCHLIST (
 );
 CREATE INDEX IF NOT EXISTS IDX_WATCH_USER ON SYS_USER_WATCHLIST (USERNAME, ENTITY_TYPE);
 
+-- V20261204: mã nguồn batch lưu trong DB ("soạn thảo trên console → biên dịch
+-- động → export dự án Maven"). TASK_ID NOT NULL + FK CASCADE như
+-- SYS_TASK_EXECUTION_LOGS: xóa task thì mã nguồn theo task biến mất.
+-- COMPILED_CLASSES = zip chứa các .class của đúng file này.
+-- VARBINARY (không BLOB): H2 trả lazy java.sql.Blob khi getObject và ResultSet
+-- đóng sớm sau query của flowsql → không đọc lại được; VARBINARY trả byte[].
+CREATE TABLE IF NOT EXISTS SYS_BATCH_SOURCE_FILE (
+    ID               BIGINT            PRIMARY KEY AUTO_INCREMENT,
+    TASK_ID          BIGINT            NOT NULL,
+    FILE_PATH        VARCHAR(500)      NOT NULL,
+    FILE_CONTENT     TEXT              NOT NULL,
+    CONTENT_HASH     VARCHAR(64)       NOT NULL,
+    ENTRY_CLASS      VARCHAR(500)      NULL,
+    COMPILE_STATUS   VARCHAR(20)       NOT NULL DEFAULT 'DRAFT',
+    COMPILE_LOG      TEXT              NULL,
+    COMPILED_CLASSES VARBINARY(1048576) NULL,
+    COMPILED_AT      DATETIME          NULL,
+    CREATED_AT       DATETIME          NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UPDATED_AT       DATETIME          NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT UK_BATCH_SOURCE UNIQUE (TASK_ID, FILE_PATH),
+    FOREIGN KEY (TASK_ID) REFERENCES SYS_SCHEDULED_TASKS(ID) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS IDX_BATCH_SOURCE_TASK ON SYS_BATCH_SOURCE_FILE (TASK_ID);
+
 -- ------------------------------------------------------------
 -- Upgrades for file databases created by older builds.
 -- ADD COLUMN IF NOT EXISTS is a no-op when the column exists.
