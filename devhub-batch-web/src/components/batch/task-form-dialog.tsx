@@ -1,10 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Loader2, Lock, Pause, Save, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, CheckCircle2, Loader2, Lock, Pause, Save } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/batch-api";
-import type { CronCheckResponse, JobCatalogResponse, JobDescriptor, TaskDto } from "@/lib/batch-types";
+import type { JobCatalogResponse, JobDescriptor, TaskDto } from "@/lib/batch-types";
 import { jobDefaultsJson, jobFunctionCodeSuggestion } from "@/lib/job-catalog-utils";
 import { statusToken } from "@/lib/status-token";
 import { Button } from "@/components/ui/button";
@@ -38,6 +38,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { ParamsEditor } from "./params-editor";
+import { ScheduleBuilder } from "./schedule-builder";
 
 const TIMEZONES = ["Asia/Ho_Chi_Minh", "UTC", "Asia/Bangkok", "Asia/Singapore", "Europe/Berlin"];
 
@@ -161,8 +162,6 @@ function TaskFormDialogContent({ open, onOpenChange, task, prefill, onSaved, isA
   const initialForm = () => (task ? formFromTask(task) : prefill ? formFromPrefill(prefill) : EMPTY_FORM);
   const [form, setForm] = useState<FormState>(initialForm);
   const [initial] = useState<string>(() => JSON.stringify(initialForm()));
-  const [check, setCheck] = useState<CronCheckResponse | null>(null);
-  const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirmResume, setConfirmResume] = useState(false);
   const [confirmDrop, setConfirmDrop] = useState(false);
@@ -208,37 +207,6 @@ function TaskFormDialogContent({ open, onOpenChange, task, prefill, onSaved, isA
       parameters: jobDefaultsJson(job) ?? prev.parameters,
     }));
   }
-
-  const runCheck = useCallback(async () => {
-    if (form.scheduleType === "RECURRING" && !form.cronExpression.trim()) {
-      setCheck(null);
-      return;
-    }
-    setChecking(true);
-    try {
-      const response = await api<CronCheckResponse>("/api/cron/check", {
-        method: "POST",
-        body: JSON.stringify({
-          scheduleType: form.scheduleType,
-          cronExpression: form.scheduleType === "RECURRING" ? form.cronExpression : null,
-          timezone: form.timezone,
-          scheduledTime:
-            form.scheduleType === "ONCE" && form.scheduledTime ? `${form.scheduledTime}:00` : null,
-        }),
-      });
-      setCheck(response);
-    } catch {
-      setCheck(null);
-    } finally {
-      setChecking(false);
-    }
-  }, [form.scheduleType, form.cronExpression, form.timezone, form.scheduledTime]);
-
-  // Debounced auto-preview when the schedule definition changes.
-  useEffect(() => {
-    const timer = setTimeout(() => void runCheck(), 500);
-    return () => clearTimeout(timer);
-  }, [runCheck]);
 
   function requestClose(next: boolean) {
     if (!next && dirty && !forceCloseRef.current) {
@@ -473,72 +441,16 @@ function TaskFormDialogContent({ open, onOpenChange, task, prefill, onSaved, isA
               </div>
             </div>
 
-            {form.scheduleType === "RECURRING" ? (
-              <div className="space-y-1.5">
-                <Label htmlFor="cron">Cron 6 fields (giây phút giờ ngày tháng thứ) *</Label>
-                <div className="flex gap-2">
-                  <Input
-                    id="cron"
-                    value={form.cronExpression}
-                    onChange={(e) => update("cronExpression", e.target.value)}
-                    placeholder="0 0 3 * * *"
-                    className="font-mono"
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="shrink-0 rounded-xl"
-                    onClick={() => void runCheck()}
-                    disabled={checking}
-                  >
-                    {checking ? (
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    ) : (
-                      <Sparkles className="mr-2 h-4 w-4" />
-                    )}
-                    Kiểm tra
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                <Label htmlFor="scheduledTime">Thời gian chạy một lần *</Label>
-                <Input
-                  id="scheduledTime"
-                  type="datetime-local"
-                  value={form.scheduledTime}
-                  onChange={(e) => update("scheduledTime", e.target.value)}
-                />
-              </div>
-            )}
-
-            {check && (
-              <div
-                className={cn(
-                  "rounded-xl border px-3 py-2.5 text-sm",
-                  check.valid
-                    ? "border-teal-200 bg-teal-50/70"
-                    : "border-red-200 bg-red-50",
-                )}
-              >
-                {check.valid ? (
-                  <>
-                    <p className="font-medium text-teal-800">
-                      Lịch chạy hợp lệ ({check.scheduleType}) — 5 lần chạy kế tiếp theo {form.timezone}:
-                    </p>
-                    {check.nextRuns.length > 0 && (
-                      <ul className="mt-1 space-y-0.5 font-mono text-xs text-teal-700">
-                        {check.nextRuns.map((run) => (
-                          <li key={run}>→ {run}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </>
-                ) : (
-                  <p className="text-red-700">{check.message || "Lịch chạy không hợp lệ"}</p>
-                )}
-              </div>
-            )}
+            {/* Lịch chạy: 2 chế độ (trực quan / cron) + preset + preview realtime */}
+            <ScheduleBuilder
+              scheduleType={form.scheduleType}
+              cronExpression={form.cronExpression}
+              onCronChange={(expr) => update("cronExpression", expr)}
+              timezone={form.timezone}
+              scheduledTime={form.scheduledTime}
+              onScheduledTimeChange={(value) => update("scheduledTime", value)}
+              disabled={formLocked || saving}
+            />
 
             <div className="grid gap-4 sm:grid-cols-3">
               <div className="space-y-1.5">

@@ -12,6 +12,7 @@ import {
   type SocketStatus,
 } from "@/lib/batch-events";
 import type { BatchAuth, SetupStatus } from "@/lib/batch-types";
+import { canSeeDbaConsole } from "@/lib/batch-types";
 import { LanguageToggle } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,7 +20,7 @@ import { ChangePasswordDialog } from "./change-password-dialog";
 import { LoginGate } from "./login-gate";
 import { SetupGate } from "./setup-gate";
 
-export type ConsolePage = "board" | "catalog";
+export type ConsolePage = "board" | "catalog" | "dba";
 
 /** What a console page gets from the shared chrome. */
 export type ChromeContext = {
@@ -27,9 +28,12 @@ export type ChromeContext = {
   socketStatus: SocketStatus;
 };
 
-const NAV_TABS: { key: ConsolePage; href: string; label: string }[] = [
-  { key: "board", href: "/", label: "Job Board" },
-  { key: "catalog", href: "/jobs", label: "Danh mục Job" },
+const NAV_TABS: { key: ConsolePage; href: string; label: string; dbaOnly: boolean }[] = [
+  { key: "board", href: "/", label: "Job Board", dbaOnly: false },
+  { key: "catalog", href: "/jobs", label: "Danh mục Job", dbaOnly: false },
+  // Menu DBA: diagnostics cơ sở dữ liệu — chỉ ADMIN/DBA thấy tab (backend
+  // vẫn tự kiểm tra quyền từng endpoint; tab chỉ là điều hướng).
+  { key: "dba", href: "/dba", label: "DBA", dbaOnly: true },
 ];
 
 /**
@@ -95,6 +99,7 @@ export default function ConsoleChrome({
   }
 
   const isAdmin = auth.role === "ADMIN";
+  const visibleTabs = NAV_TABS.filter((tab) => !tab.dbaOnly || canSeeDbaConsole(auth.role));
 
   return (
     <div className="flex min-h-screen flex-col bg-[#fafaf9]">
@@ -111,8 +116,8 @@ export default function ConsoleChrome({
                 <p className="text-[11px] text-muted-foreground">Ops Console</p>
               </div>
             </div>
-            <nav className="hidden items-center gap-1 sm:flex">
-              {NAV_TABS.map((tab) => (
+            <nav className="flex items-center gap-1 overflow-x-auto">
+              {visibleTabs.map((tab) => (
                 <Link
                   key={tab.key}
                   href={tab.href}
@@ -140,7 +145,9 @@ export default function ConsoleChrome({
                   "text-[10px]",
                   isAdmin
                     ? "border-sky-200 bg-sky-50 text-sky-700"
-                    : "border-stone-300 bg-stone-100 text-stone-600",
+                    : auth.role === "DBA"
+                      ? "border-amber-200 bg-amber-50 text-amber-700"
+                      : "border-stone-300 bg-stone-100 text-stone-600",
                 )}
               >
                 {auth.role}

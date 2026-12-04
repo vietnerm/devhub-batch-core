@@ -161,8 +161,14 @@ export interface CronCheckResponse {
 export interface BatchAuth {
   token: string;
   username: string;
-  role: "ADMIN" | "VIEWER";
+  /** ADMIN = toàn quyền; DBA = chỉ diagnostics/DB (trang "DBA"); VIEWER = chỉ xem. */
+  role: "ADMIN" | "DBA" | "VIEWER";
   expiresAt: string;
+}
+
+/** ADMIN hoặc DBA — nhóm được phép mở trang "DBA" (backend vẫn tự kiểm tra). */
+export function canSeeDbaConsole(role: string | undefined | null): boolean {
+  return role === "ADMIN" || role === "DBA";
 }
 
 export interface BatchWsEvent {
@@ -333,4 +339,39 @@ export interface DbTestResult {
   migrationTablePresent: boolean;
   guidance: string | null;
   error: string | null;
+}
+
+/* --- Diagnostics cho trang "DBA" (/api/diagnostics/*) --- */
+
+/** Response of GET /api/diagnostics/schema. */
+export interface DiagnosticsSchema {
+  dbType: string;
+  schemaOk: boolean;
+  missingColumns: string[];
+  guidance: string;
+}
+
+/** Thống kê Hikari pool (flowsql dùng HikariCP). */
+export interface PoolInfo {
+  poolName: string;
+  activeConnections: number;
+  idleConnections: number;
+  totalConnections: number;
+  threadsAwaiting: number;
+  maxPoolSize: number;
+  minIdle: number;
+}
+
+/** Response of GET /api/diagnostics/dbinfo. */
+export interface DiagnosticsDbInfo {
+  dbType: string;
+  productName?: string | null;
+  productVersion?: string | null;
+  driverName?: string | null;
+  driverVersion?: string | null;
+  connectionUser?: string | null;
+  jdbcUrl?: string | null;
+  metadataError?: string | null;
+  pool?: PoolInfo;
+  poolError?: string | null;
 }

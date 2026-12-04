@@ -42,11 +42,13 @@ batch:
     jwt-secret-hex: ${BATCH_API_JWT_SECRET_HEX:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
     token-ttl-minutes: ${BATCH_API_TOKEN_TTL_MINUTES:480}
     # Tài khoản từ cấu hình. KHÔNG còn mật khẩu mặc định ở đây: password rỗng
-    # (không đặt BATCH_API_ADMIN_PASSWORD / BATCH_API_VIEWER_PASSWORD) → user
-    # bị bỏ qua, không ai đăng nhập được → GET /api/setup/status báo
-    # setupRequired=true và console mở luồng First-run Setup.
-    # Demo profile định nghĩa admin/admin123 + viewer/viewer123 riêng trong
+    # (không đặt BATCH_API_ADMIN_PASSWORD / BATCH_API_VIEWER_PASSWORD /
+    # BATCH_API_DBA_PASSWORD) → user bị bỏ qua, không ai đăng nhập được →
+    # GET /api/setup/status báo setupRequired=true và console mở luồng
+    # First-run Setup. Demo profile định nghĩa admin/viewer/dba riêng trong
     # application-demo.yml.
+    # DBA: chỉ truy cập diagnostics/DB (trang "DBA" của console) — không có
+    # quyền ghi task.
     users:
       - username: admin
         password: ${BATCH_API_ADMIN_PASSWORD:}
@@ -54,6 +56,9 @@ batch:
       - username: viewer
         password: ${BATCH_API_VIEWER_PASSWORD:}
         role: VIEWER
+      - username: dba
+        password: ${BATCH_API_DBA_PASSWORD:}
+        role: DBA
   cors:
     allowed-origins: ${BATCH_API_CORS_ORIGINS:*}
 

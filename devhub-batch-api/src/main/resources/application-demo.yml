@@ -29,3 +29,6 @@ batch:
       - username: viewer
         password: ${BATCH_API_VIEWER_PASSWORD:viewer123}
         role: VIEWER
+      - username: dba
+        password: ${BATCH_API_DBA_PASSWORD:dba123}
+        role: DBA
