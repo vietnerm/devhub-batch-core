@@ -50,8 +50,14 @@ sql_literal() {
 if [ "${INIT_APP_USER_LIB:-}" = "1" ]; then return 0 2>/dev/null || exit 0; fi
 
 APP_PASS_SQL="$(sql_literal "$BATCH_DB_PASSWORD")"
+# Review round 3 (PR #12): CREATE USER IF NOT EXISTS KHÔNG cập nhật credential
+# user hiện hữu — trên volume tái sử dụng, script chạy xong nhưng API vẫn không
+# đăng nhập được bằng BATCH_DB_PASSWORD mới. CREATE chỉ bảo đảm user tồn tại
+# (không nhúng mật khẩu); ALTER USER luôn set mật khẩu cho cả user mới lẫn cũ
+# → chạy lại script = xoay mật khẩu an toàn.
 mysql -uroot -p"$MYSQL_ROOT_PASSWORD" <<SQL
-CREATE USER IF NOT EXISTS 'batch_app'@'%' IDENTIFIED BY ${APP_PASS_SQL};
+CREATE USER IF NOT EXISTS 'batch_app'@'%';
+ALTER USER 'batch_app'@'%' IDENTIFIED BY ${APP_PASS_SQL};
 GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES ON devhub_rbac.* TO 'batch_app'@'%';
 FLUSH PRIVILEGES;
 SQL

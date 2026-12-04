@@ -43,4 +43,31 @@ MYSQL_ROOT_PASSWORD=dummy BATCH_DB_PASSWORD="ok-pass'with\\quote" \
   && echo "PASS: password phức tạp đi qua validation" \
   || { echo "FAIL: password phức tạp bị chặn oan"; FAIL=1; }
 
+# Round 3 (manus): user ĐÃ tồn tại cũng phải được đổi mật khẩu —
+# CREATE USER IF NOT EXISTS giữ nguyên credential cũ. SQL phát ra phải là
+# CREATE (không nhúng mật khẩu) + ALTER USER ... IDENTIFIED BY.
+CAPTURE_DIR="$(mktemp -d)"
+trap 'rm -rf "$CAPTURE_DIR"' EXIT
+printf '#!/bin/bash\ncat > "%s/sql.txt"\n' "$CAPTURE_DIR" > "$CAPTURE_DIR/mysql"
+chmod +x "$CAPTURE_DIR/mysql"
+BACKSLASH_ESCAPES=1 PATH="$CAPTURE_DIR:$PATH" \
+  MYSQL_ROOT_PASSWORD=dummy BATCH_DB_PASSWORD="rot-pass" \
+  bash "$DIR/init-app-user.sh" >/dev/null 2>&1
+SQL_EMITTED="$(cat "$CAPTURE_DIR/sql.txt" 2>/dev/null || echo "")"
+if echo "$SQL_EMITTED" | grep -q "CREATE USER IF NOT EXISTS 'batch_app'@'%';"; then
+  echo "PASS: CREATE USER không nhúng mật khẩu"
+else
+  echo "FAIL: CREATE USER phải không nhúng password (đổi mật khẩu là việc của ALTER USER)"; FAIL=1
+fi
+if echo "$SQL_EMITTED" | grep -q "ALTER USER 'batch_app'@'%' IDENTIFIED BY 'rot-pass';"; then
+  echo "PASS: ALTER USER set mật khẩu cho cả user hiện hữu (rerun = rotation)"
+else
+  echo "FAIL: thiếu ALTER USER ... IDENTIFIED BY — user cũ không được đổi mật khẩu"; FAIL=1
+fi
+if echo "$SQL_EMITTED" | grep -q "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP, REFERENCES ON devhub_rbac"; then
+  echo "PASS: GRANT scope devhub_rbac giữ nguyên"
+else
+  echo "FAIL: GRANT bị mất/sai"; FAIL=1
+fi
+
 if [ "$FAIL" -eq 0 ]; then echo "== TẤT CẢ PASS =="; else echo "== CÓ TEST FAIL =="; exit 1; fi
