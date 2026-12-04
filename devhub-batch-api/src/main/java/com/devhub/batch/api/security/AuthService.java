@@ -135,8 +135,15 @@ public class AuthService {
         log.info("event=auth.password_changed username={}", username);
     }
 
+    /**
+     * Hệ vai trò 3 bậc: ADMIN (toàn quyền thao tác + diagnostics), DBA
+     * (chỉ diagnostics/DB — không có quyền ghi task), VIEWER (chỉ xem).
+     * Vai trò lạ mặc định rơi về VIEWER (fail-closed).
+     */
     private static String normalizeRole(String role) {
-        return "ADMIN".equalsIgnoreCase(role) ? "ADMIN" : "VIEWER";
+        if ("ADMIN".equalsIgnoreCase(role)) return "ADMIN";
+        if ("DBA".equalsIgnoreCase(role)) return "DBA";
+        return "VIEWER";
     }
 
     public static class BadCredentialsException extends RuntimeException {
