@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { toast } from "sonner";
 import { AlertTriangle, Clock, Pin, PinOff, Radar, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { fmtDuration, fmtRelative } from "@/lib/batch-format";
@@ -34,6 +35,11 @@ export function WatchlistWidget({ watchlist, onSelectTask, className }: Watchlis
     setBusy(`${entityType}:${entityId}`);
     try {
       await removeWatch(entityType, entityId);
+    } catch {
+      // Round 3 (review): lỗi unwatch phải được báo cho người dùng thay vì
+      // thành unhandled rejection — `void unwatch(...)` không ai catch.
+      // ops-console có toast riêng cho path của nó; widget tự báo ở đây.
+      toast.error(t("toast.watchRemoveFailed"));
     } finally {
       setBusy(null);
     }
