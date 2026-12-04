@@ -122,4 +122,24 @@ class HealthScoreDaoH2Test {
         assertNull(list.get(0).durationMs());
         assertEquals("FAILED", list.get(0).status());
     }
+
+    @Test
+    void terminalRuns_equalTimestamps_stableOrderByIdDesc() {
+        // Round 3 (manus): hai log cùng EXECUTED_AT phải có thứ tự ổn định —
+        // outer ORDER BY thêm ID DESC khớp inner ROW_NUMBER (EXECUTED_AT DESC,
+        // ID DESC), không phụ thuộc kế hoạch thực thi.
+        db.execute("INSERT INTO SYS_SCHEDULED_TASKS (ID, TASK_NAME, BEAN_CLASS) "
+                + "VALUES (3, 'health-task-tie', 'b')");
+        LocalDateTime same = LocalDateTime.of(2026, 12, 3, 10, 0);
+        db.execute("INSERT INTO SYS_TASK_EXECUTION_LOGS (TASK_ID, STATUS, DURATION_MS, EXECUTED_AT) "
+                + "VALUES (3, 'FAILED', 1111, '" + same + "')");
+        db.execute("INSERT INTO SYS_TASK_EXECUTION_LOGS (TASK_ID, STATUS, DURATION_MS, EXECUTED_AT) "
+                + "VALUES (3, 'SUCCESS', 2222, '" + same + "')");
+        List<TerminalRun> first = dao.terminalRuns(List.of(3L)).get(3L);
+        List<TerminalRun> second = dao.terminalRuns(List.of(3L)).get(3L);
+        assertEquals(2, first.size());
+        assertEquals(first.get(0).durationMs(), second.get(0).durationMs(), "thứ tự ổn định giữa các lần gọi");
+        assertEquals(2222L, first.get(0).durationMs(), "ID cao hơn (insert sau) đứng trước — khớp inner ROW_NUMBER");
+        assertEquals(1111L, first.get(1).durationMs());
+    }
 }

@@ -40,9 +40,9 @@ public class HealthScoreDao {
         }
 
         String sql = """
-                SELECT TASK_ID, STATUS, DURATION_MS, EXECUTED_AT
+                SELECT TASK_ID, STATUS, DURATION_MS, EXECUTED_AT, ID
                 FROM (
-                    SELECT TASK_ID, STATUS, DURATION_MS, EXECUTED_AT,
+                    SELECT TASK_ID, STATUS, DURATION_MS, EXECUTED_AT, ID,
                            ROW_NUMBER() OVER (
                                PARTITION BY TASK_ID ORDER BY EXECUTED_AT DESC, ID DESC) AS RN
                     FROM SYS_TASK_EXECUTION_LOGS
@@ -50,7 +50,7 @@ public class HealthScoreDao {
                       AND TASK_ID IN (%s)
                 ) ranked
                 WHERE RN <= %d
-                ORDER BY TASK_ID, EXECUTED_AT DESC
+                ORDER BY TASK_ID, EXECUTED_AT DESC, ID DESC
                 """.formatted(in, RUNS_WINDOW);
 
         for (Map<String, Object> row : db.query(sql, args)) {

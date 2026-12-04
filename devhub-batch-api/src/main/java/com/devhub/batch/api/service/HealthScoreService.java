@@ -24,7 +24,8 @@ import java.util.Set;
  *  - successRate  = SUCCESS / (số lần chạy terminal trong window 10 lần gần
  *    nhất; FAILED + TIMEOUT đều tính là không thành công).
  *  - durationStability = 1.0 khi chưa đủ dữ liệu so sánh; ngược lại so sánh
- *    trung bình duration của 3 lần GẦN NHẤT với nền cũ (các lần còn lại):
+ *    trung bình duration của 3 lần GẦN NHẤT (theo recency của lần chạy; chỉ
+ *    các duration hợp lệ trong nhóm được tính) với nền cũ (các lần từ thứ 4):
  *      ratio <= 1.2  → 1.0
  *      ratio  > 1.2  → max(0, 1 - (ratio - 1.2) / 1.8)   (ratio 3.0 → 0)
  *  - Chưa có lần chạy terminal nào → score null, level UNKNOWN (không bịa số).
@@ -99,15 +100,18 @@ public class HealthScoreService {
         long success = safe.stream().filter(r -> "SUCCESS".equals(r.status())).count();
         double successRate = (double) success / safe.size();
 
-        List<Long> durations = safe.stream()
-                .map(TerminalRun::durationMs)
-                .filter(d -> d != null && d >= 0)
-                .toList();
-        Long avg = mean(durations);
-        Long recent = mean(durations.subList(0, Math.min(RECENT_RUNS, durations.size())));
-        Long older = durations.size() > RECENT_RUNS
-                ? mean(durations.subList(RECENT_RUNS, durations.size()))
-                : null;
+        // Round 3 (PR #12 review): cohort "3 lần gần nhất" chia theo THỨ TỰ
+        // CHẠY (recency) trước, rồi mới lọc duration thiếu/âm bên trong từng
+        // nhóm — lọc trước khi chia nhóm làm một lần chạy lỗi duration "biến
+        // mất" khỏi danh sách và kéo một lần chạy CŨ hơn vào nhóm recent,
+        // lệch cả cohort lẫn điểm.
+        List<TerminalRun> recentRuns = safe.subList(0, Math.min(RECENT_RUNS, safe.size()));
+        List<TerminalRun> olderRuns = safe.size() > RECENT_RUNS
+                ? safe.subList(RECENT_RUNS, safe.size())
+                : List.of();
+        Long avg = mean(durationsOf(safe));
+        Long recent = mean(durationsOf(recentRuns));
+        Long older = mean(durationsOf(olderRuns));
 
         double stability;
         Double ratio = null;
@@ -163,6 +167,13 @@ public class HealthScoreService {
             out.add(new Suggestion(SUG_ALL_GOOD, "Các yếu tố sức khỏe đều trong ngưỡng bình thường."));
         }
         return out;
+    }
+
+    private static List<Long> durationsOf(List<TerminalRun> runs) {
+        return runs.stream()
+                .map(TerminalRun::durationMs)
+                .filter(d -> d != null && d >= 0)
+                .toList();
     }
 
     private static Long mean(List<Long> values) {
