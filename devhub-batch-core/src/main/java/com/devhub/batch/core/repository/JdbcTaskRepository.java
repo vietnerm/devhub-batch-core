@@ -69,10 +69,16 @@ public class JdbcTaskRepository implements TaskRepository {
 
     @Override
     public List<ScheduledTask> findDueTasks(LocalDateTime dueBefore, int limit) {
+        // Round 3 (PR #12 review): ORDER BY NEXT_RUN_AT ASC, PRIORITY DESC khớp
+        // IDX_TASKS_DUE (STATUS, NEXT_RUN_AT, PRIORITY DESC) — điều kiện
+        // NEXT_RUN_AT <= :due là range scan thật, chỉ chạm task đã đến hạn;
+        // priority là tiebreak cùng mốc giờ (dispatch đến-hạn-trước, chống đói
+        // task quá hạn lâu). Priority-first cũ bắt index quét mọi entry
+        // SCHEDULED (kể cả chưa đến hạn) rồi mới lọc qua ICP.
         return taskMapper.fromRows(db.query(
                 "SELECT * FROM SYS_SCHEDULED_TASKS WHERE STATUS = 'SCHEDULED' "
                 + "AND NEXT_RUN_AT IS NOT NULL AND NEXT_RUN_AT <= :due "
-                + "ORDER BY PRIORITY DESC, NEXT_RUN_AT ASC LIMIT :lim",
+                + "ORDER BY NEXT_RUN_AT ASC, PRIORITY DESC LIMIT :lim",
                 params("due", dueBefore, "lim", limit)));
     }
 
@@ -326,20 +332,33 @@ public class JdbcTaskRepository implements TaskRepository {
     }
 
     @Override
-    public void markTaskTimeout(Long taskId, String byWorkerId, String message, LocalDateTime requeueNextRun) {
+    public boolean markTaskTimeout(Long taskId, String byWorkerId, String message, LocalDateTime requeueNextRun,
+                                   String claimToken) {
+        // Review round 3 (PR #12): fence theo claim identity — ID + STATUS thôi
+        // là chưa đủ: claim cũ hoàn tất và một lần chạy mới được claim giữa lúc
+        // recovery đọc và UPDATE thì UPDATE này sẽ bắn nhầm lần chạy MỚI (đánh
+        // TIMEOUT + xoá claim token + ghi log timeout sai). Guard NULL-safe như
+        // updateAfterRun: token null chỉ khớp row legacy (CLAIM_TOKEN NULL).
+        String claimGuard = " AND ((:claimToken IS NULL AND CLAIM_TOKEN IS NULL) OR CLAIM_TOKEN = :claimToken)";
+        int rows;
         if (requeueNextRun != null) {
-            executeUpdate("UPDATE SYS_SCHEDULED_TASKS SET STATUS='SCHEDULED', WORKER_ID=NULL, CLAIMED_AT=NULL, "
-                    + "CLAIM_TOKEN=NULL, NEXT_RUN_AT=:nextRun WHERE ID=:id AND STATUS='RUNNING'",
-                    params("nextRun", requeueNextRun, "id", taskId));
+            rows = executeUpdate("UPDATE SYS_SCHEDULED_TASKS SET STATUS='SCHEDULED', WORKER_ID=NULL, CLAIMED_AT=NULL, "
+                    + "CLAIM_TOKEN=NULL, NEXT_RUN_AT=:nextRun WHERE ID=:id AND STATUS='RUNNING'" + claimGuard,
+                    params("nextRun", requeueNextRun, "id", taskId, "claimToken", claimToken));
         } else {
-            executeUpdate("UPDATE SYS_SCHEDULED_TASKS SET STATUS='TIMEOUT', WORKER_ID=:worker, CLAIMED_AT=NULL, "
+            rows = executeUpdate("UPDATE SYS_SCHEDULED_TASKS SET STATUS='TIMEOUT', WORKER_ID=:worker, CLAIMED_AT=NULL, "
                     + "CLAIM_TOKEN=NULL, "
                     + "LAST_TRIGGER_ID=NULL, LAST_TRIGGER_TYPE=NULL, LAST_TRIGGER_AT=NULL, LAST_TRIGGERED_BY=NULL, "
                     + "LAST_TRIGGER_PARAMS=NULL, PRE_RUN_STATUS=NULL "
-                    + "WHERE ID=:id AND STATUS='RUNNING'",
-                    params("worker", byWorkerId, "id", taskId));
+                    + "WHERE ID=:id AND STATUS='RUNNING'" + claimGuard,
+                    params("worker", byWorkerId, "id", taskId, "claimToken", claimToken));
         }
-        saveExecutionLog(taskId, byWorkerId, "TIMEOUT", null, message, Times.nowUtc(), Times.nowUtc(), 0);
+        // Chỉ ghi log TIMEOUT khi update thật sự chuyển trạng thái; fence trượt
+        // (run đã hoàn tất / đã bị claim lại với token mới) thì không log.
+        if (rows > 0) {
+            saveExecutionLog(taskId, byWorkerId, "TIMEOUT", null, message, Times.nowUtc(), Times.nowUtc(), 0);
+        }
+        return rows > 0;
     }
 
     @Override

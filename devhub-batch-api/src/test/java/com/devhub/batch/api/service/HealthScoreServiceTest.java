@@ -53,7 +53,7 @@ class HealthScoreServiceTest {
         @Override public void delete(Long taskId) { rows.remove(taskId); }
         @Override public String claimTask(Long taskId, String workerId, LocalDateTime staleClaimBefore) { return null; }
         @Override public void clearTaskClaim(Long taskId) { }
-        @Override public void markTaskTimeout(Long taskId, String byWorkerId, String message, LocalDateTime requeueNextRun) { }
+        @Override public boolean markTaskTimeout(Long taskId, String byWorkerId, String message, LocalDateTime requeueNextRun, String claimToken) { return false; }
         @Override public void saveLog(Long taskId, String status, String result, String error) { }
         @Override public void saveExecutionLog(Long taskId, String workerId, String status, String result, String error,
                                                LocalDateTime startedAt, LocalDateTime finishedAt, long durationMs) { }
@@ -213,5 +213,44 @@ class HealthScoreServiceTest {
 
         TaskHealth h = withTask(task(5L, "flaky", "SCHEDULED"), runs).healthFor(5L);
         assertEquals(T0.minusMinutes(30), h.factors().lastFailureAt());
+    }
+
+    @Test
+    void durationThieuKhongDuocKeoRunCuVaoNhom3LanGanNhat() {
+        // Round 3 (manus): cohort "3 lần gần nhất" chia theo recency của LẦN
+        // CHẠY, không phải theo mảng duration đã lọc — nếu lọc trước, run thiếu
+        // duration "biến mất" và kéo run cũ hơn vào nhóm recent, lệch cả cohort
+        // lẫn điểm.
+        // newest→cũ: 3000, null, 3000 | nền cũ 1000×7.
+        List<TerminalRun> runs = new ArrayList<>();
+        runs.add(run("SUCCESS", 3000L, 0));
+        runs.add(run("SUCCESS", null, 1)); // thiếu duration — vẫn chiếm chỗ trong cohort
+        runs.add(run("SUCCESS", 3000L, 2));
+        for (int i = 3; i < 10; i++) runs.add(run("SUCCESS", 1000L, i));
+
+        TaskHealth h = withTask(task(8L, "null-gap", "SCHEDULED"), runs).healthFor(8L);
+        // recent = mean(3000, 3000) = 3000; older = 1000 → ratio 3.0 → stability 0.
+        assertEquals(80, h.score(), () -> "score=" + h.score() + " factors=" + h.factors());
+        assertEquals(3000L, h.factors().recentAvgDurationMs());
+        assertEquals(200, h.factors().durationSlowdownPct(), "ratio 3.0 → +200%");
+        // Bị lệch cohort (lọc trước) thì recent sẽ = 2333, slowdown ~133% — khác
+        // rõ ràng với kỳ vọng trên.
+    }
+
+    @Test
+    void durationAm_biloicKhoiTrungBinhKhongLechCohort() {
+        // Round 3: duration âm (dữ liệu hỏng) bị loại khỏi trung bình nhưng
+        // vẫn chiếm chỗ trong cohort theo recency — không kéo run cũ vào nhóm.
+        List<TerminalRun> runs = new ArrayList<>();
+        runs.add(run("SUCCESS", 1000L, 0));
+        runs.add(run("SUCCESS", -5L, 1)); // hỏng
+        runs.add(run("SUCCESS", 1000L, 2));
+        for (int i = 3; i < 10; i++) runs.add(run("SUCCESS", 1000L, i));
+
+        TaskHealth h = withTask(task(9L, "negative-duration", "SCHEDULED"), runs).healthFor(9L);
+        assertEquals(100, h.score(), () -> "score=" + h.score() + " factors=" + h.factors());
+        assertEquals(1000L, h.factors().recentAvgDurationMs());
+        assertEquals(1000L, h.factors().avgDurationMs());
+        assertEquals(0, h.factors().durationSlowdownPct());
     }
 }

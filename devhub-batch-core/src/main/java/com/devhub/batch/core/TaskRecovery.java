@@ -49,7 +49,13 @@ public final class TaskRecovery {
                     ? "RUNNING without claim time; recovered by worker " + byWorkerId
                     : "RUNNING exceeded TIMEOUT_SECONDS=" + timeoutSeconds
                       + " (claim from worker " + task.getWorkerId() + " at " + claimedAt + ")";
-            repo.markTaskTimeout(task.getId(), byWorkerId, message, requeue);
+            // Round 3 (PR #12 review): fence theo claim identity ĐÃ ĐỌC. Claim
+            // cũ hoàn tất và lần chạy mới được claim giữa lúc findRunningTasks
+            // và UPDATE thì UPDATE trượt (token khác) — không đánh TIMEOUT,
+            // không dọn claim, không ghi log timeout cho lần chạy mới.
+            boolean transitioned = repo.markTaskTimeout(task.getId(), byWorkerId, message, requeue,
+                    task.getClaimToken());
+            if (!transitioned) continue;
             affected++;
             log.info("event=task.recovered taskId={} taskName={} requeue={} nextRun={}",
                     task.getId(), task.getTaskName(), requeue != null, requeue);

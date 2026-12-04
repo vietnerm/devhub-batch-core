@@ -70,8 +70,20 @@ public interface TaskRepository {
     /**
      * Marks a stale RUNNING run. With requeueNextRun null the task ends as
      * TIMEOUT; otherwise it returns to SCHEDULED at the given time.
+     *
+     * Round 3 (PR #12 review): fence theo claim identity — {@code claimToken}
+     * là token của claim mà caller ĐÃ ĐỌC (từ findRunningTasks). Chỉ row vẫn
+     * còn RUNNING với đúng claim đó mới được chuyển trạng thái; nếu claim cũ
+     * hoàn tất và lần chạy mới được claim giữa lúc đọc và UPDATE, UPDATE trượt
+     * (token khác) — lần chạy mới không bị đánh TIMEOUT, không bị dọn claim.
+     * Guard NULL-safe giống {@link #updateAfterRun}: token null chỉ khớp row
+     * legacy chưa từng có token.
+     *
+     * @return true khi update thực sự chuyển trạng thái (caller chỉ được tính
+     *         affected và ghi log timeout khi true — false nghĩa là fence trượt).
      */
-    void markTaskTimeout(Long taskId, String byWorkerId, String message, LocalDateTime requeueNextRun);
+    boolean markTaskTimeout(Long taskId, String byWorkerId, String message, LocalDateTime requeueNextRun,
+                            String claimToken);
 
     void saveLog(Long taskId, String status, String result, String error);
     void saveExecutionLog(Long taskId, String workerId, String status, String result, String error,

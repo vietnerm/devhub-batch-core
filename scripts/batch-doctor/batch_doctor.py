@@ -154,8 +154,9 @@ def check_c01_hotpath_indexes(db, cfg):
             "C01", "F-01/G1", "Thiếu index composite cho findDueTasks", "CRITICAL",
             "findDueTasks lọc STATUS + NEXT_RUN_AT nhưng chỉ có index đơn cột — MySQL sẽ "
             "index_merge hoặc filesort khi bảng lớn (mỗi worker quét mỗi giây).",
-            "ALTER TABLE SYS_SCHEDULED_TASKS ADD INDEX IDX_TASKS_DUE (STATUS, PRIORITY DESC, "
-            "NEXT_RUN_AT), ALGORITHM=INPLACE, LOCK=NONE; (phần lệnh B1 trong báo cáo).",
+            "ALTER TABLE SYS_SCHEDULED_TASKS ADD INDEX IDX_TASKS_DUE (STATUS, NEXT_RUN_AT, "
+            "PRIORITY DESC), ALGORITHM=INPLACE, LOCK=NONE; (round 3: NEXT_RUN_AT đứng trước "
+            "PRIORITY để NEXT_RUN_AT <= ? là range scan thật, không quét task chưa đến hạn).",
             {"indexes": {k: v for k, v in idx.items()}}))
     has_manual = any(v[0] == "LAST_TRIGGER_TYPE" for v in idx.values() if v)
     if not has_manual:
@@ -182,7 +183,7 @@ def check_c02_explain_finddue(db, cfg):
     tree = db.scalar("EXPLAIN FORMAT=TREE "
                      "SELECT * FROM SYS_SCHEDULED_TASKS WHERE STATUS='SCHEDULED' "
                      "AND NEXT_RUN_AT IS NOT NULL AND NEXT_RUN_AT <= UTC_TIMESTAMP() "
-                     "ORDER BY PRIORITY DESC, NEXT_RUN_AT ASC LIMIT 5")
+                     "ORDER BY NEXT_RUN_AT ASC, PRIORITY DESC LIMIT 5")
     if tree is None:
         raise SkipCheck("EXPLAIN không trả dữ liệu")
     tree = str(tree)

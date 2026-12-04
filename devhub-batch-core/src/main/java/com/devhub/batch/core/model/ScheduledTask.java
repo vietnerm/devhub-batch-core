@@ -33,6 +33,7 @@ public class ScheduledTask {
     private Integer timeoutSeconds;
     private String workerId;          // claim state
     private LocalDateTime claimedAt;
+    private String claimToken;        // per-claim fence token (V20261203) — recovery/finalize fence theo claim identity
     private String parameters;        // default parameters for every scheduled run (JSON object)
     private String lastTriggerId;     // pending/active run request correlation id
     private String lastTriggerType;   // MANUAL | SCHEDULED
@@ -97,6 +98,8 @@ public class ScheduledTask {
     public void setWorkerId(String v) { workerId = v; }
     public LocalDateTime getClaimedAt() { return claimedAt; }
     public void setClaimedAt(LocalDateTime v) { claimedAt = v; }
+    public String getClaimToken() { return claimToken; }
+    public void setClaimToken(String v) { claimToken = v; }
     public String getParameters() { return parameters; }
     public void setParameters(String v) { parameters = v; }
     public String getLastTriggerId() { return lastTriggerId; }
