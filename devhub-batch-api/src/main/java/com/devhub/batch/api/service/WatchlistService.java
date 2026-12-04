@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Watchlist rules ("Dashboard của riêng tôi"): pin tasks/workers per user,
@@ -26,9 +27,10 @@ import java.util.Set;
  *    WORKER phải còn trong registry — pin một entity không tồn tại bị từ
  *    chối 404 thay vì tạo row "ma".
  *  - Giới hạn {@value WatchlistDao#MAX_ITEMS_PER_USER} pin mỗi user → 409
- *    khi vượt (chống phình dashboard widget).
+ *    khi vượt (chống phình dashboard widget); check-then-insert được serialize
+ *    theo user nên không thể vượt do race (round 3).
  *  - POST idempotent: pin trùng trả về row hiện có (không 409, UX mượt khi
- *    double-click / render race).
+ *    double-click / render race); ID task được chuẩn hóa ("05"/"+5" = "5").
  */
 @Service
 public class WatchlistService {
@@ -39,6 +41,16 @@ public class WatchlistService {
     private static final Set<String> ENTITY_TYPES = Set.of(TYPE_TASK, TYPE_WORKER);
 
     private final WatchlistDao dao;
+
+    /**
+     * Review round 3 (PR #12): khóa theo user quanh add() — count-then-insert
+     * không khóa thì hai request song song ở ngưỡng 49 cùng thấy 49 và cùng
+     * insert (vượt 50). FlowSQL DataSet không exposes transaction FOR UPDATE,
+     * nên serialization đặt trong JVM (deployment = 1 container API; lock theo
+     * username, chỉ mỗi user tự tranh chấp — user khác không bị chặn).
+     * UNIQUE (UK_USER_WATCH) vẫn chặn pin trùng kể cả đa node.
+     */
+    private static final ConcurrentHashMap<String, Object> USER_ADD_LOCKS = new ConcurrentHashMap<>();
 
     public WatchlistService(WatchlistDao dao) {
         this.dao = dao;
@@ -52,30 +64,32 @@ public class WatchlistService {
         String entityType = normalizeType(request == null ? null : request.entityType());
         String entityId = requiredEntityId(request == null ? null : request.entityId(), entityType);
 
-        WatchlistItem existing = dao.findFor(username, entityType, entityId);
-        if (existing != null) return existing; // idempotent
+        Object lock = USER_ADD_LOCKS.computeIfAbsent(username, k -> new Object());
+        synchronized (lock) {
+            WatchlistItem existing = dao.findFor(username, entityType, entityId);
+            if (existing != null) return existing; // idempotent
 
-        ensureEntityExists(entityType, entityId);
+            ensureEntityExists(entityType, entityId);
 
-        // Soft cap: check-then-insert không atomic — 2 request song song ở
-        // ngưỡng 49 có thể vượt lên 51 vài ms. Chấp nhận cho MVP (hard cap
-        // cần SELECT ... FOR UPDATE hoặc trigger); UNIQUE vẫn chặn pin trùng.
-        if (dao.countFor(username) >= WatchlistDao.MAX_ITEMS_PER_USER) {
-            throw ApiException.conflict(
-                    "Danh sách theo dõi đã đạt tối đa " + WatchlistDao.MAX_ITEMS_PER_USER + " mục — "
-                            + "bỏ bớt pin trước khi thêm mới. (watchlist limit reached)",
-                    "WATCHLIST_LIMIT");
-        }
-        try {
-            return dao.insert(username, entityType, entityId);
-        } catch (FlowSqlException e) {
-            // Concurrent idempotency: request song song vừa pin cùng entity —
-            // UNIQUE (UK_USER_WATCH) chặn bản insert sau; trả về row đã có
-            // thay vì để 500. Race khác loại (không phải duplicate key) rethrow.
-            if (!isDuplicateKey(e)) throw e;
-            WatchlistItem raced = dao.findFor(username, entityType, entityId);
-            if (raced == null) throw e;
-            return raced;
+            // Soft cap: check-then-insert được bảo vệ bởi USER_ADD_LOCKS (serialize
+            // mọi add() của cùng user) — giới hạn 50 không thể vượt do race.
+            if (dao.countFor(username) >= WatchlistDao.MAX_ITEMS_PER_USER) {
+                throw ApiException.conflict(
+                        "Danh sách theo dõi đã đạt tối đa " + WatchlistDao.MAX_ITEMS_PER_USER + " mục — "
+                                + "bỏ bớt pin trước khi thêm mới. (watchlist limit reached)",
+                        "WATCHLIST_LIMIT");
+            }
+            try {
+                return dao.insert(username, entityType, entityId);
+            } catch (FlowSqlException e) {
+                // Concurrent idempotency: request song song vừa pin cùng entity —
+                // UNIQUE (UK_USER_WATCH) chặn bản insert sau; trả về row đã có
+                // thay vì để 500. Race khác loại (không phải duplicate key) rethrow.
+                if (!isDuplicateKey(e)) throw e;
+                WatchlistItem raced = dao.findFor(username, entityType, entityId);
+                if (raced == null) throw e;
+                return raced;
+            }
         }
     }
 
@@ -151,9 +165,15 @@ public class WatchlistService {
             throw ApiException.badRequest("entityId is required (bắt buộc cho " + entityType + ")");
         }
         if (TYPE_TASK.equals(entityType)) {
-            if (asTaskId(id) == null) {
+            Long value = asTaskId(id);
+            if (value == null) {
                 throw ApiException.badRequest("entityId của TASK phải là số (task id numeric): " + id);
             }
+            // Round 3 (PR #12 review): chuẩn hóa về dạng thập phân chuẩn để
+            // "5", "05", "+5" là CÙNG một pin — UNIQUE (UK_USER_WATCH) chỉ chặn
+            // chuỗi trùng, còn dạng khác chữ nhưng cùng giá trị sẽ tạo pin trùng
+            // logic + ăn thêm quota nếu không quy về một dạng.
+            return String.valueOf(value);
         }
         return id;
     }

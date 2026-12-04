@@ -189,6 +189,64 @@ class WatchlistServiceTest {
     }
 
     @Test
+    void taskIdTuongDuong_05VaPlus5_GopVoi5() {
+        // Round 3 (manus): "5", "05", "+5" là CÙNG một task — phải thành MỘT
+        // pin duy nhất. UNIQUE (UK_USER_WATCH) chỉ chặn chuỗi trùng, nên chuẩn
+        // hóa thập phân phải chạy trước khi findFor/insert.
+        StubDao dao = new StubDao();
+        dao.tasks.put(5L, true);
+        WatchlistService svc = service(dao);
+
+        WatchlistItem first = svc.add(USER, new AddWatchRequest("TASK", "5"));
+        WatchlistItem second = svc.add(USER, new AddWatchRequest("TASK", "05"));
+        WatchlistItem third = svc.add(USER, new AddWatchRequest("TASK", "+5"));
+
+        assertEquals(first.id(), second.id());
+        assertEquals(first.id(), third.id());
+        assertEquals(1, dao.rows.size(), "ba dạng ký tự khác nhau = một pin duy nhất");
+        assertEquals("5", third.entityId(), "lưu dạng thập phân chuẩn");
+    }
+
+    @Test
+    void haiThreadThemSongSong_taiNguong49_khongVuot50() throws Exception {
+        // Round 3 (manus): count-then-insert không khóa cho phép vượt limit khi
+        // hai request chạy đồng thời (cùng thấy count 49 rồi cùng insert).
+        // USER_ADD_LOCKS serialize add() theo user → tổng không vượt 50.
+        StubDao dao = new StubDao();
+        for (long i = 1; i <= WatchlistDao.MAX_ITEMS_PER_USER - 1; i++) dao.tasks.put(i, true);
+        WatchlistService svc = service(dao);
+        for (long i = 1; i <= WatchlistDao.MAX_ITEMS_PER_USER - 1; i++) {
+            svc.add(USER, new AddWatchRequest("TASK", String.valueOf(i)));
+        }
+        dao.tasks.put(51L, true);
+        dao.tasks.put(52L, true);
+
+        int threads = 2;
+        java.util.concurrent.atomic.AtomicInteger accepted = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger rejected = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(threads);
+        try (java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads)) {
+            for (String id : new String[]{"51", "52"}) {
+                pool.submit(() -> {
+                    ready.countDown();
+                    try { ready.await(); } catch (InterruptedException ignored) { }
+                    try {
+                        svc.add(USER, new AddWatchRequest("TASK", id));
+                        accepted.incrementAndGet();
+                    } catch (ApiException e) {
+                        rejected.incrementAndGet();
+                    }
+                });
+            }
+            pool.shutdown();
+            assertTrue(pool.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertEquals(1, accepted.get(), "chỉ một request được qua ngưỡng 49→50");
+        assertEquals(1, rejected.get(), "request kia phải bị 409 WATCHLIST_LIMIT");
+        assertEquals(WatchlistDao.MAX_ITEMS_PER_USER, dao.countFor(USER), "tổng pin không vượt 50");
+    }
+
+    @Test
     void boPin_xoaDungRow_vaDemSoLuong() {
         StubDao dao = new StubDao();
         dao.tasks.put(5L, true);
